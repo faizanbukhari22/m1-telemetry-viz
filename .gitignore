@@ -1,0 +1,25 @@
+# Python / Backend
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+*.local
+
+# Environment & Secrets
+.env
+.env.*
+
+# macOS & Editors
+.DS_Store
+.AppleDouble
+.LSOverride
+.vscode/
+.idea/

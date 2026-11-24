@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family:
+      "SF Pro Display",
+      -apple-system,
+      BlinkMacSystemFont,
+      "Inter",
+      "Segoe UI",
+      sans-serif;
+  }
+}
+
+.font-mono-tabular {
+  font-family:
+    "SF Mono",
+    ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    Monaco,
+    Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compositor-only bus trace animation (stroke-dashoffset + opacity).
+   Never animate feGaussianBlur to avoid macOS WindowServer GPU spikes. */
+@keyframes bus-flow {
+  from {
+    stroke-dashoffset: 48;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes bus-flow-reverse {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 48;
+  }
+}
+
+.bus-trace-animated {
+  stroke-dasharray: 10 14;
+  animation-name: bus-flow;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: stroke-dashoffset;
+}
+
+.bus-trace-animated-reverse {
+  stroke-dasharray: 10 14;
+  animation-name: bus-flow-reverse;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: stroke-dashoffset;
+}
+
+.tier-glow-layer {
+  transition: opacity 450ms ease, stroke 450ms ease, fill 450ms ease;
+  will-change: opacity;
+}
+
+.tier-surface {
+  transition: fill 450ms ease, stroke 450ms ease;
+}
