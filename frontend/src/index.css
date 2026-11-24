@@ -8,6 +8,8 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
+    background-color: #090d16;
+    color: #f8fafc;
     font-family:
       "SF Pro Display",
       -apple-system,
@@ -20,6 +22,7 @@
 
 .font-mono-tabular {
   font-family:
+    "Fira Code",
     "SF Mono",
     ui-monospace,
     SFMono-Regular,
@@ -66,11 +69,38 @@
   will-change: stroke-dashoffset;
 }
 
+.animations-paused .bus-trace-animated,
+.animations-paused .bus-trace-animated-reverse {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bus-trace-animated,
+  .bus-trace-animated-reverse {
+    animation: none !important;
+    stroke-dasharray: none;
+  }
+}
+
 .tier-glow-layer {
-  transition: opacity 450ms ease, stroke 450ms ease, fill 450ms ease;
+  transition: opacity 360ms ease;
   will-change: opacity;
 }
 
 .tier-surface {
-  transition: fill 450ms ease, stroke 450ms ease;
+  transition: fill 360ms ease, stroke 360ms ease;
+}
+
+.iso-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.iso-node:focus-visible .node-top-rim {
+  stroke: #22d3ee;
+  stroke-width: 2.8;
+}
+
+.iso-node:hover .tier-glow-layer {
+  opacity: 0.44 !important;
 }

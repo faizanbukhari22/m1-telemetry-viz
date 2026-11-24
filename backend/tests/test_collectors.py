@@ -7,10 +7,24 @@ from types import SimpleNamespace
 
 import pytest
 
+from fastapi.testclient import TestClient
+
 from app.broadcaster import TelemetryBroadcaster
 from app.collectors.host_io import HostIoSampler
-from app.collectors.macmon import MacmonCollector, parse_macmon_line
-from app.contracts import ComputeBlock, IoBusState, MemoryState, TelemetryFrame
+from app.collectors.macmon import (
+    MacmonCollector,
+    detect_thermal_throttle,
+    parse_macmon_line,
+)
+from app.collectors.processes import ProcessSampler
+from app.contracts import (
+    ComputeBlock,
+    IoBusState,
+    MemoryState,
+    TelemetryFrame,
+    TrainingStepMetrics,
+)
+from app.main import create_app
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "macmon_sample.ndjson"
 
@@ -57,6 +71,9 @@ def test_parse_fixture_lines() -> None:
     assert frame1.gpu.active_utilization_pct == pytest.approx(23.6, abs=0.1)
     assert frame1.gpu.temp_c is None
     assert frame1.memory.total_gb == pytest.approx(16.0, abs=0.01)
+    assert frame1.memory.gpu_alloc_gb == pytest.approx(2.54, abs=0.02)
+    assert frame1.memory.gpu_in_use_gb == pytest.approx(0.44, abs=0.02)
+    assert frame1.sys_power_watts == pytest.approx(10.77, abs=0.01)
     assert frame1.memory.pressure_pct == 65.0
     assert frame1.memory.tier == "critical"  # swap_usage is ~3.54 GB >= 2.0 GB
 
@@ -255,3 +272,112 @@ async def test_broadcaster_drop_oldest_backpressure() -> None:
         f2 = q.get_nowait()
         assert f1.soc_power_watts == 3.0
         assert f2.soc_power_watts == 4.0
+
+
+def test_detect_thermal_throttle() -> None:
+    assert detect_thermal_throttle(92.0, 3204, 10.0, 396) is False
+    assert detect_thermal_throttle(92.0, 2600, 10.0, 396) is True
+    assert detect_thermal_throttle(30.0, 1200, 90.0, 1000) is True
+    assert detect_thermal_throttle(40.0, 1200, 40.0, 700) is False
+
+
+def test_process_sampler_caches_within_interval() -> None:
+    calls = 0
+
+    def fake_iter(_attrs: list[str]):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return [
+            SimpleNamespace(
+                info={
+                    "pid": 10,
+                    "name": "python3",
+                    "cpu_percent": 140.5,
+                    "memory_info": SimpleNamespace(rss=4 * 1024 * 1024 * 1024),
+                }
+            ),
+            SimpleNamespace(
+                info={
+                    "pid": 20,
+                    "name": "WindowServer",
+                    "cpu_percent": 12.0,
+                    "memory_info": SimpleNamespace(rss=512 * 1024 * 1024),
+                }
+            ),
+        ]
+
+    times = iter([100.0, 101.0, 102.0, 104.0])
+    sampler = ProcessSampler(
+        limit=2,
+        refresh_interval_s=3.0,
+        iter_fn=fake_iter,
+        clock_fn=lambda: next(times),
+    )
+
+    p1 = sampler.sample()
+    assert len(p1) == 2
+    assert p1[0].name == "python3"
+    assert calls == 1
+
+    # Within 3s interval -> returns cached result without calling iter_fn
+    sampler.sample()
+    sampler.sample()
+    assert calls == 1
+
+    # After 3s -> refreshes
+    sampler.sample()
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_broadcaster_training_step_overlay_and_ttl() -> None:
+    now = 100.0
+    hub = TelemetryBroadcaster(training_ttl_s=10.0, clock_fn=lambda: now)
+    step = TrainingStepMetrics(
+        run_name="mlx-lora",
+        step=5,
+        data_load_ms=4.1,
+        forward_backward_ms=65.2,
+        optimizer_sync_ms=8.7,
+        tokens_per_sec=44.0,
+        loss=1.23,
+        updated_at=datetime.now(timezone.utc),
+    )
+    hub.set_training_step(step)
+
+    async with hub.subscribe() as q:
+        hub.publish(_dummy_frame(15.0))
+        f1 = q.get_nowait()
+        assert f1.training_step is not None
+        assert f1.training_step.run_name == "mlx-lora"
+        assert f1.training_step.step == 5
+
+        # Advance past 10s TTL -> training_step expires
+        now = 111.0
+        hub.publish(_dummy_frame(2.0))
+        f2 = q.get_nowait()
+        assert f2.training_step is None
+
+
+def test_training_step_http_endpoint() -> None:
+    hub = TelemetryBroadcaster()
+    app = create_app(broadcaster=hub)
+    client = TestClient(app)
+    resp = client.post(
+        "/api/training/step",
+        json={
+            "run_name": "test-run",
+            "step": 42,
+            "data_load_ms": 3.5,
+            "forward_backward_ms": 58.2,
+            "optimizer_sync_ms": 7.1,
+            "tokens_per_sec": 48.5,
+            "loss": 1.05,
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+    active = hub.get_active_training_step()
+    assert active is not None
+    assert active.step == 42
+    assert active.tokens_per_sec == 48.5

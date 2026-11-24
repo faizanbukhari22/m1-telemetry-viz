@@ -9,6 +9,7 @@ from typing import AsyncIterator, Callable
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.collectors.host_io import HostIoSampler
+from app.collectors.processes import ProcessSampler
 from app.contracts import ComputeBlock, MemoryState, TelemetryFrame
 from app.thresholds import classify_ane, classify_compute, classify_memory
 
@@ -17,6 +18,10 @@ logger = logging.getLogger(__name__)
 BYTES_PER_GB = 1024.0**3
 READ_TIMEOUT_SECONDS = 5.0
 RESTART_BACKOFF_SECONDS = 1.0
+
+# Apple M1 sustained peak clock baselines for thermal throttle detection (18% drop threshold)
+M1_P_CLUSTER_THROTTLE_MHZ = 2627  # 82% of 3204 MHz
+M1_GPU_THROTTLE_MHZ = 1048        # 82% of 1278 MHz
 
 
 class RawMacmonMemory(BaseModel):
@@ -35,6 +40,13 @@ class RawMacmonTemp(BaseModel):
     gpu_temp_avg: float | None = Field(default=None)
 
 
+class RawMacmonFan(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str | None = Field(default=None)
+    rpm: float | None = Field(default=None)
+
+
 class RawMacmonSample(BaseModel):
     """Permissive raw schema for `macmon pipe` NDJSON output (`extra="ignore"`)."""
 
@@ -43,10 +55,15 @@ class RawMacmonSample(BaseModel):
     timestamp: datetime | None = Field(default=None)
     all_power: float = Field(default=0.0)
     chip_power: float | None = Field(default=None)
+    sys_power: float | None = Field(default=None)
     cpu_power: float = Field(default=0.0)
     gpu_power: float = Field(default=0.0)
     ane_power: float = Field(default=0.0)
     ram_power: float = Field(default=0.0)
+
+    gpu_mem_alloc: int | None = Field(default=None)
+    gpu_mem_in_use: int | None = Field(default=None)
+    fans: list[RawMacmonFan] = Field(default_factory=list)
 
     ecpu_usage: tuple[float, float] | None = Field(default=None)
     pcpu_usage: tuple[float, float] | None = Field(default=None)
@@ -97,7 +114,20 @@ def _extract_cluster(
     return freq_mhz, scaled_pct, active_pct if active_pct is not None else scaled_pct
 
 
-def parse_macmon_line(line: str, io_sampler: HostIoSampler) -> TelemetryFrame | None:
+def detect_thermal_throttle(
+    p_util: float, p_freq_mhz: int, gpu_util: float, gpu_freq_mhz: int
+) -> bool:
+    """Flag throttling when a heavily saturated block drops >=18% below M1 peak clock."""
+    p_throttled = p_util >= 85.0 and 0 < p_freq_mhz <= M1_P_CLUSTER_THROTTLE_MHZ
+    gpu_throttled = gpu_util >= 85.0 and 0 < gpu_freq_mhz <= M1_GPU_THROTTLE_MHZ
+    return p_throttled or gpu_throttled
+
+
+def parse_macmon_line(
+    line: str,
+    io_sampler: HostIoSampler,
+    process_sampler: ProcessSampler | None = None,
+) -> TelemetryFrame | None:
     """Parse a single NDJSON line from `macmon pipe` into a frozen TelemetryFrame.
 
     Returns None if the line is blank, malformed JSON, or fails validation.
@@ -137,7 +167,16 @@ def parse_macmon_line(line: str, io_sampler: HostIoSampler) -> TelemetryFrame | 
     gpu_power = round(max(0.0, raw.gpu_power), 2)
     ane_power = round(max(0.0, raw.ane_power), 2)
     ram_power = round(max(0.0, raw.ram_power), 2)
-    soc_power = round(max(0.0, raw.all_power if raw.all_power > 0.0 else (raw.chip_power or 0.0)), 2)
+    soc_power = round(
+        max(0.0, raw.all_power if raw.all_power > 0.0 else (raw.chip_power or 0.0)), 2
+    )
+    sys_power = (
+        round(max(0.0, raw.sys_power), 2) if raw.sys_power is not None else None
+    )
+
+    fan_rpm: int | None = None
+    if raw.fans and raw.fans[0].rpm is not None:
+        fan_rpm = max(0, int(round(raw.fans[0].rpm)))
 
     cpu_temp = _sanitize_temp(raw.temp.cpu_temp_avg)
     gpu_temp = _sanitize_temp(raw.temp.gpu_temp_avg)
@@ -145,16 +184,25 @@ def parse_macmon_line(line: str, io_sampler: HostIoSampler) -> TelemetryFrame | 
     total_gb = round(raw.memory.ram_total / BYTES_PER_GB, 2)
     used_gb = round(min(raw.memory.ram_usage, raw.memory.ram_total) / BYTES_PER_GB, 2)
     swap_used_gb = round(max(0, raw.memory.swap_usage) / BYTES_PER_GB, 2)
+    gpu_alloc_gb = round(max(0, raw.gpu_mem_alloc or 0) / BYTES_PER_GB, 2)
+    gpu_in_use_gb = round(max(0, raw.gpu_mem_in_use or 0) / BYTES_PER_GB, 2)
+
     if raw.memory.pressure_percent is not None:
         pressure_pct = round(_clamp(raw.memory.pressure_percent, 0.0, 100.0), 1)
     else:
         pressure_pct = round(_clamp((used_gb / total_gb) * 100.0, 0.0, 100.0), 1)
 
     io_snapshot = io_sampler.sample()
+    top_processes = process_sampler.sample() if process_sampler is not None else []
 
     return TelemetryFrame(
         timestamp=raw.timestamp or datetime.now(timezone.utc),
         soc_power_watts=soc_power,
+        sys_power_watts=sys_power,
+        fan_rpm=fan_rpm,
+        thermal_throttle=detect_thermal_throttle(
+            p_active or p_util, p_freq, gpu_active or gpu_util, gpu_freq
+        ),
         e_cluster=ComputeBlock(
             utilization_pct=e_util,
             active_utilization_pct=e_active,
@@ -187,10 +235,13 @@ def parse_macmon_line(line: str, io_sampler: HostIoSampler) -> TelemetryFrame | 
             swap_used_gb=swap_used_gb,
             pressure_pct=pressure_pct,
             power_watts=ram_power,
+            gpu_alloc_gb=gpu_alloc_gb,
+            gpu_in_use_gb=gpu_in_use_gb,
             tier=classify_memory(pressure_pct, swap_used_gb),
         ),
         ssd=io_snapshot.ssd,
         network=io_snapshot.network,
+        top_processes=top_processes,
     )
 
 
@@ -232,6 +283,7 @@ class MacmonCollector:
         read_timeout_s: float = READ_TIMEOUT_SECONDS,
         restart_backoff_s: float = RESTART_BACKOFF_SECONDS,
         io_sampler: HostIoSampler | None = None,
+        process_sampler: ProcessSampler | None = None,
         spawn_fn: Callable[..., asyncio.Future | object] | None = None,
         binary: str | None = None,
     ) -> None:
@@ -239,6 +291,7 @@ class MacmonCollector:
         self.read_timeout_s = read_timeout_s
         self.restart_backoff_s = restart_backoff_s
         self.io_sampler = io_sampler or HostIoSampler()
+        self.process_sampler = process_sampler or ProcessSampler()
         self._spawn_fn = spawn_fn or asyncio.create_subprocess_exec
         self._binary = binary or resolve_macmon_binary()
         self._proc: asyncio.subprocess.Process | None = None
@@ -291,7 +344,9 @@ class MacmonCollector:
                             break
 
                         line = raw_bytes.decode("utf-8", errors="replace")
-                        frame = parse_macmon_line(line, self.io_sampler)
+                        frame = parse_macmon_line(
+                            line, self.io_sampler, self.process_sampler
+                        )
                         if frame is not None:
                             yield frame
 

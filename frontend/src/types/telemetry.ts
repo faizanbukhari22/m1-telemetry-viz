@@ -15,6 +15,8 @@ export interface MemoryState {
   swap_used_gb: number;
   pressure_pct: number;
   power_watts: number;
+  gpu_alloc_gb?: number;
+  gpu_in_use_gb?: number;
   tier: LoadTier;
 }
 
@@ -24,9 +26,30 @@ export interface IoBusState {
   tier: LoadTier;
 }
 
+export interface ProcessSummary {
+  pid: number;
+  name: string;
+  cpu_pct: number;
+  memory_mb: number;
+}
+
+export interface TrainingStepMetrics {
+  run_name: string;
+  step: number;
+  data_load_ms: number;
+  forward_backward_ms: number;
+  optimizer_sync_ms: number;
+  tokens_per_sec?: number | null;
+  loss?: number | null;
+  updated_at: string;
+}
+
 export interface TelemetryFrame {
   timestamp: string;
   soc_power_watts: number;
+  sys_power_watts?: number | null;
+  fan_rpm?: number | null;
+  thermal_throttle?: boolean;
   e_cluster: ComputeBlock;
   p_cluster: ComputeBlock;
   gpu: ComputeBlock;
@@ -35,6 +58,8 @@ export interface TelemetryFrame {
   memory: MemoryState;
   ssd: IoBusState;
   network: IoBusState;
+  top_processes?: ProcessSummary[];
+  training_step?: TrainingStepMetrics | null;
 }
 
 export type TelemetryMode = "live" | "simulated";
@@ -59,3 +84,24 @@ export type SubsystemId =
   | "memory"
   | "nand"
   | "io_complex";
+
+export type DrawerTab = "inspector" | "anomalies" | "processes" | "training";
+
+export interface AnomalyEvent {
+  id: string;
+  timestamp: string;
+  level: "elevated" | "critical";
+  subsystem: string;
+  message: string;
+}
+
+export interface TelemetryHistory {
+  soc_power: number[];
+  p_cluster: number[];
+  e_cluster: number[];
+  gpu: number[];
+  ane: number[];
+  memory: number[];
+  ssd: number[];
+  network: number[];
+}

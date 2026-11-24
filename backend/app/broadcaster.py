@@ -2,34 +2,44 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import AsyncIterator, Callable
 
 from app.collectors.macmon import MacmonCollector
-from app.contracts import TelemetryFrame
+from app.contracts import TelemetryFrame, TrainingStepMetrics
 
 logger = logging.getLogger(__name__)
+
+TRAINING_STEP_TTL_SECONDS = 10.0
 
 
 class TelemetryBroadcaster:
     """Single-producer fan-out broadcaster with bounded drop-oldest client queues.
 
     Ensures exactly one `macmon` collector runs regardless of how many WebSocket
-    clients connect, and prevents slow/backgrounded browser tabs from causing
-    unbounded memory growth.
+    clients connect, prevents slow/backgrounded browser tabs from causing
+    unbounded memory growth, and optionally overlays live TrainingStepMetrics
+    posted to `/api/training/step` with a 10-second TTL.
     """
 
     def __init__(
         self,
         collector: MacmonCollector | None = None,
         client_queue_maxsize: int = 2,
+        training_ttl_s: float = TRAINING_STEP_TTL_SECONDS,
+        clock_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._collector = collector or MacmonCollector()
         self._client_queue_maxsize = client_queue_maxsize
+        self._training_ttl_s = training_ttl_s
+        self._clock_fn = clock_fn
         self._subscribers: set[asyncio.Queue[TelemetryFrame]] = set()
         self._producer_task: asyncio.Task[None] | None = None
         self._latest_frame: TelemetryFrame | None = None
         self._frame_count: int = 0
+        self._training_step: TrainingStepMetrics | None = None
+        self._training_step_at: float | None = None
 
     @property
     def subscriber_count(self) -> int:
@@ -46,6 +56,19 @@ class TelemetryBroadcaster:
     @property
     def collector_pid(self) -> int | None:
         return self._collector.pid
+
+    def set_training_step(self, metrics: TrainingStepMetrics) -> None:
+        self._training_step = metrics
+        self._training_step_at = self._clock_fn()
+
+    def get_active_training_step(self) -> TrainingStepMetrics | None:
+        if self._training_step is None or self._training_step_at is None:
+            return None
+        if (self._clock_fn() - self._training_step_at) > self._training_ttl_s:
+            self._training_step = None
+            self._training_step_at = None
+            return None
+        return self._training_step
 
     async def start(self) -> None:
         if self._producer_task is not None and not self._producer_task.done():
@@ -65,6 +88,10 @@ class TelemetryBroadcaster:
         await self._collector.stop()
 
     def publish(self, frame: TelemetryFrame) -> None:
+        active_step = self.get_active_training_step()
+        if active_step is not None and frame.training_step is None:
+            frame = frame.model_copy(update={"training_step": active_step})
+
         self._latest_frame = frame
         self._frame_count += 1
         for queue in list(self._subscribers):

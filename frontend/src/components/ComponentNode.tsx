@@ -1,8 +1,8 @@
 import React from "react";
 import type { LoadTier, SubsystemId } from "../types/telemetry";
 
-export const ISO_ORIGIN_X = 690;
-export const ISO_ORIGIN_Y = 120;
+export const ISO_ORIGIN_X = 695;
+export const ISO_ORIGIN_Y = 115;
 
 export function isoProject(u: number, v: number, z = 0): [number, number] {
   return [ISO_ORIGIN_X + (u - v), ISO_ORIGIN_Y + (u + v) * 0.5 - z];
@@ -20,54 +20,54 @@ export function isoPoly(points: Array<[number, number, number]>): string {
 export interface TierPalette {
   accent: string;
   accentSoft: string;
-  topFill: string;
+  topGradientId: string;
   leftFill: string;
   rightFill: string;
   glowOpacity: number;
-  badgeBg: string;
-  badgeText: string;
+  symbol: string;
+  shortLabel: string;
 }
 
 export const TIER_PALETTES: Record<LoadTier, TierPalette> = {
   idle: {
     accent: "#3b82f6",
     accentSoft: "#60a5fa",
-    topFill: "#101b30",
-    leftFill: "#0b1324",
-    rightFill: "#0e172a",
+    topGradientId: "url(#grad-idle)",
+    leftFill: "#0a1426",
+    rightFill: "#101e3a",
     glowOpacity: 0.14,
-    badgeBg: "rgba(59, 130, 246, 0.16)",
-    badgeText: "#93c5fd",
+    symbol: "●",
+    shortLabel: "IDLE",
   },
   nominal: {
     accent: "#10b981",
     accentSoft: "#22d3ee",
-    topFill: "#0e2428",
-    leftFill: "#09191d",
-    rightFill: "#0c2024",
+    topGradientId: "url(#grad-nominal)",
+    leftFill: "#081c22",
+    rightFill: "#0d2932",
     glowOpacity: 0.24,
-    badgeBg: "rgba(16, 185, 129, 0.16)",
-    badgeText: "#6ee7b7",
+    symbol: "◎",
+    shortLabel: "NOM",
   },
   elevated: {
     accent: "#f59e0b",
     accentSoft: "#fbbf24",
-    topFill: "#2a1e0e",
-    leftFill: "#1c1409",
-    rightFill: "#24190c",
+    topGradientId: "url(#grad-elevated)",
+    leftFill: "#211508",
+    rightFill: "#30200c",
     glowOpacity: 0.34,
-    badgeBg: "rgba(245, 158, 11, 0.18)",
-    badgeText: "#fcd34d",
+    symbol: "▲",
+    shortLabel: "ELEV",
   },
   critical: {
     accent: "#ef4444",
     accentSoft: "#f87171",
-    topFill: "#2f1116",
-    leftFill: "#1f0a0e",
-    rightFill: "#270e12",
+    topGradientId: "url(#grad-critical)",
+    leftFill: "#240a0f",
+    rightFill: "#360f17",
     glowOpacity: 0.46,
-    badgeBg: "rgba(239, 68, 68, 0.20)",
-    badgeText: "#fca5a5",
+    symbol: "◆",
+    shortLabel: "CRIT",
   },
 };
 
@@ -84,6 +84,8 @@ export interface ComponentNodeProps {
   primaryMetric: string;
   secondaryMetric?: string;
   tier: LoadTier;
+  etchedGrid?: [number, number];
+  gaugePct?: number;
   selected: boolean;
   onSelect: (id: SubsystemId) => void;
 }
@@ -102,14 +104,24 @@ export const ComponentNode: React.FC<ComponentNodeProps> = React.memo(
     primaryMetric,
     secondaryMetric,
     tier,
+    etchedGrid,
+    gaugePct,
     selected,
     onSelect,
   }) => {
     const palette = TIER_PALETTES[tier];
     const zTop = zBase + height;
+    const pad = 8;
 
-    // Static outer glow halo on the base plane (animates opacity only — zero GPU blur cost)
-    const pad = 7;
+    // Cast PCB shadow
+    const shadowPoints = isoPoly([
+      [u0 + 6, v0 + 6, zBase],
+      [u1 + 10, v0 + 6, zBase],
+      [u1 + 10, v1 + 10, zBase],
+      [u0 + 6, v1 + 10, zBase],
+    ]);
+
+    // Pre-rendered static halo (transitions opacity only — zero GPU blur)
     const haloPoints = isoPoly([
       [u0 - pad, v0 - pad, zBase],
       [u1 + pad, v0 - pad, zBase],
@@ -141,16 +153,50 @@ export const ComponentNode: React.FC<ComponentNodeProps> = React.memo(
       [u1, v0, zBase],
     ]);
 
-    // Center of top face for crisp horizontal typography
+    // Optional front-bevel 3D gauge bar (e.g., GPU VRAM or UMA fill)
+    let gaugePoints: string | null = null;
+    if (typeof gaugePct === "number") {
+      const clamped = Math.max(0.04, Math.min(1, gaugePct / 100));
+      const fillU = u0 + (u1 - u0) * clamped;
+      gaugePoints = isoPoly([
+        [u0 + 4, v1, zBase + 7],
+        [Math.max(u0 + 8, fillU - 4), v1, zBase + 7],
+        [Math.max(u0 + 8, fillU - 4), v1, zBase + 2],
+        [u0 + 4, v1, zBase + 2],
+      ]);
+    }
+
+    // Subtle etched die tiles on top face
+    const etchedTiles: string[] = [];
+    if (etchedGrid) {
+      const [cols, rows] = etchedGrid;
+      const du = (u1 - u0 - 20) / cols;
+      const dv = (v1 - v0 - 20) / rows;
+      for (let c = 0; c < cols; c++) {
+        for (let r = 0; r < rows; r++) {
+          const eu0 = u0 + 10 + c * du + 2;
+          const ev0 = v0 + 10 + r * dv + 2;
+          etchedTiles.push(
+            isoPoly([
+              [eu0, ev0, zTop],
+              [eu0 + du - 4, ev0, zTop],
+              [eu0 + du - 4, ev0 + dv - 4, zTop],
+              [eu0, ev0 + dv - 4, zTop],
+            ]),
+          );
+        }
+      }
+    }
+
     const [cx, cy] = isoProject((u0 + u1) / 2, (v0 + v1) / 2, zTop);
 
     return (
       <g
-        className="cursor-pointer select-none"
+        className="iso-node select-none"
         onClick={() => onSelect(id)}
         role="button"
         tabIndex={0}
-        aria-label={`${title}: ${primaryMetric}`}
+        aria-label={`${title} (${palette.shortLabel}): ${primaryMetric}`}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
@@ -158,42 +204,54 @@ export const ComponentNode: React.FC<ComponentNodeProps> = React.memo(
           }
         }}
       >
+        {/* Cast PCB drop shadow */}
+        <polygon points={shadowPoints} fill="#02040a" opacity={0.65} />
+
         {/* Pre-rendered flat halo — transitions opacity only */}
         <polygon
           points={haloPoints}
           fill={palette.accent}
           className="tier-glow-layer"
-          style={{ opacity: selected ? Math.min(0.6, palette.glowOpacity + 0.18) : palette.glowOpacity }}
+          style={{
+            opacity: selected
+              ? Math.min(0.58, palette.glowOpacity + 0.16)
+              : palette.glowOpacity,
+          }}
         />
 
-        {/* Extruded left & right faces */}
+        {/* Extruded metallic left & right faces */}
         <polygon
           points={leftPoints}
           fill={palette.leftFill}
           stroke={palette.accent}
-          strokeOpacity={0.35}
-          strokeWidth={1}
+          strokeOpacity={0.38}
+          strokeWidth={1.1}
           className="tier-surface"
         />
         <polygon
           points={rightPoints}
           fill={palette.rightFill}
           stroke={palette.accent}
-          strokeOpacity={0.5}
-          strokeWidth={1}
+          strokeOpacity={0.58}
+          strokeWidth={1.1}
           className="tier-surface"
         />
+
+        {/* Optional live 3D front-bevel gauge */}
+        {gaugePoints && (
+          <polygon points={gaugePoints} fill={palette.accentSoft} opacity={0.9} />
+        )}
 
         {/* Top face */}
         <polygon
           points={topPoints}
-          fill={palette.topFill}
+          fill={palette.topGradientId}
           stroke={selected ? "#f8fafc" : palette.accent}
-          strokeWidth={selected ? 2.2 : 1.5}
-          className="tier-surface"
+          strokeWidth={selected ? 2.4 : 1.5}
+          className="tier-surface node-top-rim"
         />
 
-        {/* Crisp inner top accent highlight */}
+        {/* Specular inner bevel highlight */}
         <polygon
           points={isoPoly([
             [u0 + 6, v0 + 6, zTop],
@@ -202,44 +260,66 @@ export const ComponentNode: React.FC<ComponentNodeProps> = React.memo(
             [u0 + 6, v1 - 6, zTop],
           ])}
           fill="none"
-          stroke={palette.accentSoft}
-          strokeOpacity={0.22}
+          stroke="#ffffff"
+          strokeOpacity={0.14}
           strokeWidth={1}
         />
 
-        {/* Crisp horizontal label & live readout */}
+        {/* Silicon die-tile etching */}
+        {etchedTiles.map((pts, idx) => (
+          <polygon
+            key={idx}
+            points={pts}
+            fill={palette.accent}
+            fillOpacity={0.06}
+            stroke={palette.accentSoft}
+            strokeOpacity={0.15}
+            strokeWidth={0.8}
+          />
+        ))}
+
+        {/* Crisp horizontal Retina typography + non-color tier symbol */}
         <g transform={`translate(${cx.toFixed(1)}, ${cy.toFixed(1)})`}>
           <text
-            y={secondaryMetric ? -14 : -8}
+            y={-15}
             textAnchor="middle"
-            className="fill-slate-100 text-[12px] font-semibold tracking-wide"
+            fill="#f8fafc"
+            fontSize="13"
+            fontWeight="700"
+            letterSpacing="0.05em"
           >
             {title}
           </text>
           <text
-            y={secondaryMetric ? -1 : 5}
+            y={-2}
             textAnchor="middle"
-            className="fill-slate-400 text-[9.5px] tracking-wider uppercase"
+            fill="#94a3b8"
+            fontSize="10.5"
+            fontWeight="500"
+            letterSpacing="0.06em"
           >
             {subtitle}
           </text>
           <text
-            y={secondaryMetric ? 15 : 21}
+            y={15}
             textAnchor="middle"
             fill={palette.accentSoft}
-            className="font-mono-tabular text-[13px] font-bold"
+            className="font-mono-tabular"
+            fontSize="13.5"
+            fontWeight="700"
           >
             {primaryMetric}
           </text>
-          {secondaryMetric && (
-            <text
-              y={29}
-              textAnchor="middle"
-              className="font-mono-tabular fill-slate-300 text-[10px]"
-            >
-              {secondaryMetric}
-            </text>
-          )}
+          <text
+            y={30}
+            textAnchor="middle"
+            fill="#cbd5e1"
+            className="font-mono-tabular"
+            fontSize="11"
+          >
+            {palette.symbol} {palette.shortLabel}
+            {secondaryMetric ? ` • ${secondaryMetric}` : ""}
+          </text>
         </g>
       </g>
     );
