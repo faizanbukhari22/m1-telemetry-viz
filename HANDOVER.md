@@ -1,41 +1,69 @@
 # HANDOVER.md — Session Handover Memory
 
-**Last Updated:** 2026-11-24
-**Workspace:** `/Users/faizanbukhari/Downloads/Projects/extra tools/m1-telemetry-viz`
-**GitHub Repo:** `https://github.com/faizanbukhari22/m1-telemetry-viz` (private, `main` branch)
-**Latest Release Tag:** `v0.2.0`
+**Last Updated:** 2026-11-26  
+**Workspace:** `/Users/faizanbukhari/Downloads/Projects/extra tools/m1-telemetry-viz`  
+**GitHub Repo:** `https://github.com/faizanbukhari22/m1-telemetry-viz`  
+**Active Branch:** `feat/universal-telemetry` (`main` is completely untouched at `7e8ae97`)  
+**Latest Release Tag (on `main`):** `v0.2.0`
 
 ---
 
-## 1. Current State (Verified Green)
-- **v0.1.0 (Tagged):** Core Apple M1 hardware telemetry visualizer — `macmon` (`IOReport`/SMC) + `psutil` monotonic I/O backend, single-producer WebSocket broadcaster (`maxsize=2` drop-oldest), 2D isometric SVG board, `LIVE | SIM` mode, `SCALED | ACTIVE` utilization switch, 4 deterministic presets.
-- **v0.2.0 (Tagged):** 3D **Obsidian Silicon** AI Telemetry Console:
-  - Pure-SVG 3D extruded silicon blocks (cast shadows, metallic bevel walls, 4-core P/E & 8-core GPU die etching, front-bevel VRAM/UMA fill gauges, twin stacked LPDDR4X memory & twin NAND modules, non-color tier symbols `● ◎ ▲ ◆`).
-  - Live `gpu_alloc_gb`, `gpu_in_use_gb`, `sys_power_watts`, `fan_rpm`, `thermal_throttle` detection, and 3s-cached `top_processes` (`backend/app/collectors/processes.py`).
-  - Collapsible right `InspectorDrawer` with 60s inline SVG sparklines, Anomaly Feed, Top Processes, and Training Hook tab.
-  - Optional `POST /api/training/step` endpoint (10s TTL) + zero-dep `examples/training_hook.py` for MLX / PyTorch MPS real per-step travel-time overlays (`data_load_ms → forward_backward_ms → optimizer_sync_ms`, `tokens_per_sec`).
-  - UI/UX Pro Max compliance: `>= 4.5:1` contrast, `2px` focus rings, `Pause` (`Space`), `SCALED|ACTIVE` (`S`), `1–4` presets, `Esc` close, `prefers-reduced-motion`, hidden-tab animation auto-pause.
-- **Governance Docs Added:** `CLAUDE.md` (38 lines), `00_CONTEXT.md` (phase + ADR table), `docs/superpowers/specs/2026-11-24-v2-ai-telemetry-console-design.md`.
+## 1. Active Initiative: Universal Cross-Platform Hardware Telemetry (`v1.0.0` / `silicon-viz`)
+- **Spec:** `docs/superpowers/specs/2026-11-24-universal-telemetry-design.md` (committed `1021f2d`)
+- **Implementation Plan (10 TDD Tasks):** `docs/superpowers/plans/2026-11-24-universal-telemetry.md` (committed `324f178`)
+- **Execution Mode:** Subagent-Driven Development (SDD) on branch `feat/universal-telemetry`
+- **SDD Progress Ledger:** `/Users/faizanbukhari/.gemini/antigravity/brain/3ec1735f-8c18-46f8-8959-03c7215832b2/scratch/sdd/2026-11-24-universal-telemetry/progress.md`
 
-## 2. Verification Baseline
-- **Backend (`cd backend && uv run pytest -v`):** `56 passed` (hermetic, offline).
-- **Frontend (`cd frontend && npm run build`):** `tsc -b && vite build` exits `0` (`82.6 KB` gzipped SPA in `frontend/dist`).
-- **Live M1 Hardware:** Verified `macmon 0.12.1` without `sudo`, single `macmon` PID across 3 concurrent WS clients, steady-state backend overhead `~0.6% CPU` (well under `< 3% CPU / < 0.5W GPU` budget).
+### Key Design Decisions Locked In
+1. **Cross-platform auto-detection** (macOS Apple Silicon M1–M4, Linux, Windows) with zero unnecessary OS dependencies (`psutil`, stdlib, `macmon` CLI, `nvidia-smi` CLI, Linux `/sys/class/drm` sysfs).
+2. **Customizable Component Communication View:** Users can select **All**, smart presets, any **subset**, or **1× Solo Focus** on a single component. Unselected intermediate nodes are bridged via BFS (`via <hop>` dashed traces with bottleneck flow tier).
+3. **Strict Versioning:** `schema_version: "1.0"` on all payloads, `/api/v1/*` + `/ws/v1/telemetry` (legacy routes aliased), `ProbeV1` protocol (`probe_api_version = 1`) + `entry_points(group="silicon_viz.probes")`.
+4. **Distribution:** Single Python CLI (`silicon-viz`, bundling `frontend/dist` inside `app/static`) installable via `uvx` / `pipx` + optional Homebrew Tap, plus a zero-install GitHub Pages `SIM` demo (4 hardware profiles).
 
-## 3. Environment & Quick Launch
-- **Hardware:** Apple M1 (16 GB Unified Memory, macOS).
-- **Binaries:** `/opt/homebrew/bin/macmon` (0.12.1), `/opt/homebrew/bin/uv`, `/opt/homebrew/bin/node`, `/opt/homebrew/bin/npm`, `/opt/homebrew/bin/gh` (authenticated as `faizanbukhari22`).
-- **Run Single-Command Dashboard:**
-  ```bash
-  cd "/Users/faizanbukhari/Downloads/Projects/extra tools/m1-telemetry-viz/backend"
-  uv run uvicorn app.main:app --host 127.0.0.1 --port 8765
-  ```
-  Open `http://127.0.0.1:8765`. *(If an older v0.1.0 server is still bound to `:8765`, restart it first.)*
-- **Design Reference in Canva:** `https://canva.link/sh65cx8gvgqxl8e` (Design ID: `DAHb2NVGjKo`).
+---
 
-## 4. Known Blind Spots & Next Milestone (`v0.3.0`)
-1. **Python Static Tooling:** Add `ruff` and `mypy` to `backend/pyproject.toml` `[dependency-groups].dev` and enforce in `CLAUDE.md` verification.
-2. **Apple Silicon SKU Portability:** Replace hardcoded M1 peak clock constants (`3204 MHz` / `1278 MHz` in `backend/app/collectors/macmon.py`) with dynamic/SKU-aware baselines.
-3. **Session Recording & Comparison (`v0.3.0`):** Add record/stop toggle to export `JSONL`/`CSV` runs and compare MLX/PyTorch training runs side by side.
-4. **Optional CI:** Add `.github/workflows/ci.yml` (`pytest` + `npm run build`) when ready.
-5. **Security Note:** `POST /api/training/step` assumes `127.0.0.1` local binding only; add bearer token if ever bound to `0.0.0.0`.
+## 2. Exact Task Progress on `feat/universal-telemetry`
+
+| Task | Scope | Status | Commits |
+|---|---|---|---|
+| **Task 1** | V1 contracts (`contracts_v1.py`) & `ProbeV1` (`probes/base.py`) | **Complete & Reviewed ✅** | `70bad12` |
+| **Task 2** | `HostCpuMemProbe` & `HostIoProbe` (`psutil`) | **Complete & Reviewed ✅** | `c8443a2` |
+| **Task 3** | SKU-aware `AppleSiliconProbe` (M1–M4 clocks + 5s watchdog) | **Complete & Reviewed ✅** | `38a491d` |
+| **Task 4** | `NvidiaGpuProbe` (`nvidia-smi` CSV) & `AmdGpuProbe` (sysfs) | **Complete & Reviewed ✅** | `5774e29` |
+| **Tasks 5–6** | `DiscoveryOrchestrator`, `UniversalBroadcaster`, `/api/v1/*` & `/ws/v1/telemetry` | **WIP (Uncommitted in working tree)** — interrupted by server restart before pytest/commit/review | Uncommitted files below |
+| **Task 7** | Frontend V1 types, `computeVisibleGraph` (BFS), `computeIsometricLayout` | **Pending** | — |
+| **Task 8** | 4 `SIM` hardware profiles & `useUniversalTelemetry` hook | **Pending** | — |
+| **Task 9** | `ComponentFilterBar`, dynamic `UniversalBoard`, `App.tsx` integration | **Pending** | — |
+| **Task 10** | `silicon-viz` CLI, wheel bundler (`scripts/build_package.sh`), CI + GitHub Pages workflows | **Pending** | — |
+
+### Uncommitted WIP Files (Tasks 5–6)
+Present in working tree on `feat/universal-telemetry`:
+- `backend/app/orchestrator.py` (untracked)
+- `backend/app/broadcaster_v1.py` (untracked)
+- `backend/app/main.py` (modified)
+- `backend/tests/test_orchestrator.py` (untracked)
+- `backend/tests/test_api_v1.py` (untracked)
+
+### Verified Baseline (through Task 4)
+- `cd backend && uv run pytest -v` → **72 passed** (last verified at `5774e29`).
+- Note from Task 2: `backend/app/collectors/processes.py` exposes `ProcessSampler` (not `sample_top_processes`), so `HostIoProbe` uses `ProcessSampler(...).sample`.
+
+### Deferred Minor Review Notes (For Final Whole-Branch Review)
+- Task 1: `contracts_v1.py` re-exports without `__all__`; `test_contracts_v1.py` unused `BusEdge` import and missing topology envelope / `84.9` boundary assertion.
+- Tasks 2–4: `_watch_loop` subprocess tests not mocked; `amd_gpu.py` `vendor_file.read_text()` lacks `try/except OSError`; `host_io.py` redundant process cache when using `ProcessSampler`.
+
+---
+
+## 3. How to Resume in the Next Session
+
+1. Verify you are on `feat/universal-telemetry` (`main` must remain untouched):
+   ```bash
+   cd "/Users/faizanbukhari/Downloads/Projects/extra tools/m1-telemetry-viz"
+   git branch --show-current
+   ```
+2. Verify and finish **Tasks 5–6** (already written in working tree):
+   ```bash
+   cd backend && uv run pytest -v
+   ```
+   Fix any test issues, commit Tasks 5 and 6 on `feat/universal-telemetry`, and run the Task 5–6 review.
+3. Continue executing **Tasks 7 → 10** from `docs/superpowers/plans/2026-11-24-universal-telemetry.md` (Subagent-Driven Development), followed by the final whole-branch review and `finishing-a-development-branch`.
