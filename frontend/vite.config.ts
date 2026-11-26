@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 export default defineConfig({
+  base: "./",
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
@@ -10,6 +11,9 @@ export default defineConfig({
       "/ws": {
         target: "ws://127.0.0.1:8765",
         ws: true,
+      },
+      "/api": {
+        target: "http://127.0.0.1:8765",
       },
       "/health": {
         target: "http://127.0.0.1:8765",

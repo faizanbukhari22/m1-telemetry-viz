@@ -20,3 +20,23 @@ jobs:
         with:
           node-version: "22"
       - run: cd frontend && npm ci && npm test && npm run build
+
+  wheel-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: ./scripts/build_package.sh
+      - name: Verify bundled static assets inside built wheel
+        run: |
+          python3 -c '
+          import glob, zipfile
+          wheels = sorted(glob.glob("backend/dist/silicon_viz-*.whl"))
+          assert wheels, "No wheel built in backend/dist"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = set(zf.namelist())
+          assert "app/static/index.html" in names, f"Missing app/static/index.html in {wheels[0]}: {sorted(names)}"
+          '
