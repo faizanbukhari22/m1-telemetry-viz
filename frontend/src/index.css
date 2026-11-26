@@ -69,14 +69,24 @@
   will-change: stroke-dashoffset;
 }
 
+.telemetry-flow-line {
+  animation-name: bus-flow;
+  animation-duration: 1.6s;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: stroke-dashoffset;
+}
+
 .animations-paused .bus-trace-animated,
-.animations-paused .bus-trace-animated-reverse {
+.animations-paused .bus-trace-animated-reverse,
+.animations-paused .telemetry-flow-line {
   animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .bus-trace-animated,
-  .bus-trace-animated-reverse {
+  .bus-trace-animated-reverse,
+  .telemetry-flow-line {
     animation: none !important;
     stroke-dasharray: none;
   }
@@ -103,4 +113,14 @@
 
 .iso-node:hover .tier-glow-layer {
   opacity: 0.44 !important;
+}
+
+.universal-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.universal-node:focus-visible .universal-node-die {
+  stroke: #22d3ee;
+  stroke-width: 2.8;
 }

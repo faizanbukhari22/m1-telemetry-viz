@@ -1,0 +1,98 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { SIM_PROFILES, generateProfileSnapshot } from "../simulator/profiles";
+import { ComponentFilterBar } from "./ComponentFilterBar";
+import { InspectorDrawer } from "./InspectorDrawer";
+import { UniversalBoard } from "./UniversalBoard";
+
+describe("UniversalBoard & ComponentFilterBar", () => {
+  it("renders all simulated hardware profiles in board mode without NaN coordinates", () => {
+    for (const profile of SIM_PROFILES) {
+      const snap = generateProfileSnapshot(profile.id, 3);
+      const allIds = new Set(profile.manifest.nodes.map((n) => n.id));
+      const historyByNode: Record<string, number[]> = {};
+      for (const n of profile.manifest.nodes) {
+        historyByNode[n.id] = [20, 40, 60];
+      }
+
+      const boardHtml = renderToStaticMarkup(
+        <UniversalBoard
+          manifest={profile.manifest}
+          snapshot={snap}
+          selectedIds={allIds}
+          inspectedId={profile.manifest.nodes[0].id}
+          historyByNode={historyByNode}
+          onInspect={() => {}}
+        />
+      );
+      expect(boardHtml).toContain("Universal Hardware Telemetry Board");
+      expect(boardHtml).not.toContain("NaN");
+
+      const filterHtml = renderToStaticMarkup(
+        <ComponentFilterBar
+          manifest={profile.manifest}
+          snapshot={snap}
+          selectedIds={allIds}
+          onToggleNode={() => {}}
+          onSelectAll={() => {}}
+          onSoloNode={() => {}}
+          onApplyPreset={() => {}}
+        />
+      );
+      expect(filterHtml).toContain(`All (${profile.manifest.nodes.length})`);
+
+      const drawerHtml = renderToStaticMarkup(
+        <InspectorDrawer
+          open={true}
+          onClose={() => {}}
+          tab="inspector"
+          onTabChange={() => {}}
+          manifest={profile.manifest}
+          snapshot={snap}
+          inspectedId={profile.manifest.nodes[0].id}
+          historyByNode={historyByNode}
+          anomalies={[]}
+          onClearAnomalies={() => {}}
+        />
+      );
+      expect(drawerHtml).toContain(profile.manifest.nodes[0].label);
+    }
+  });
+
+  it("renders hero mode sparkline for single-component solo selection", () => {
+    const profile = SIM_PROFILES[0];
+    const snap = generateProfileSnapshot(profile.id, 5);
+    const solo = new Set(["gpu.0"]);
+
+    const html = renderToStaticMarkup(
+      <UniversalBoard
+        manifest={profile.manifest}
+        snapshot={snap}
+        selectedIds={solo}
+        inspectedId="gpu.0"
+        historyByNode={{ "gpu.0": [25, 50, 75, 82] }}
+        onInspect={() => {}}
+      />
+    );
+    expect(html).toContain("<polyline");
+    expect(html).toContain("M1 8-Core GPU");
+  });
+
+  it("renders bridged communication edges when intermediate memory node is unselected", () => {
+    const profile = SIM_PROFILES[0];
+    const snap = generateProfileSnapshot(profile.id, 2);
+    const subset = new Set(["gpu.0", "storage.nvme0"]);
+
+    const html = renderToStaticMarkup(
+      <UniversalBoard
+        manifest={profile.manifest}
+        snapshot={snap}
+        selectedIds={subset}
+        inspectedId="gpu.0"
+        historyByNode={{}}
+        onInspect={() => {}}
+      />
+    );
+    expect(html).toContain("stroke-dasharray=\"8 6\"");
+  });
+});

@@ -1,34 +1,31 @@
 import React from "react";
-import { SIMULATOR_PRESETS } from "../simulator/presets";
+import type { ConnectionStatus, TelemetryMode } from "../hooks/useUniversalTelemetry";
+import { SIM_PROFILES } from "../simulator/profiles";
 import type {
-  ConnectionStatus,
   LoadTier,
-  SimulatorPresetId,
-  TelemetryFrame,
-  TelemetryMode,
-  UtilViewMode,
-} from "../types/telemetry";
+  TelemetrySnapshot,
+  TopologyManifest,
+} from "../types/telemetryV1";
 import { TIER_PALETTES } from "./ComponentNode";
 
 interface TopHudProps {
-  frame: TelemetryFrame;
+  manifest: TopologyManifest;
+  snapshot: TelemetrySnapshot;
   mode: TelemetryMode;
   onModeChange: (mode: TelemetryMode) => void;
-  utilView: UtilViewMode;
-  onUtilViewChange: (view: UtilViewMode) => void;
+  simProfileId: string;
+  onSimProfileChange: (id: string) => void;
   paused: boolean;
   onTogglePaused: () => void;
   drawerOpen: boolean;
   onToggleDrawer: () => void;
   connectionStatus: ConnectionStatus;
-  isStale: boolean;
 }
 
 interface BottomHudProps {
+  manifest: TopologyManifest;
   mode: TelemetryMode;
-  preset: SimulatorPresetId;
-  onPresetChange: (preset: SimulatorPresetId) => void;
-  tickCount: number;
+  selectedCount: number;
 }
 
 const TIERS: Array<{ id: LoadTier; label: string }> = [
@@ -39,125 +36,102 @@ const TIERS: Array<{ id: LoadTier; label: string }> = [
 ];
 
 export const TopHud: React.FC<TopHudProps> = ({
-  frame,
+  manifest,
+  snapshot,
   mode,
   onModeChange,
-  utilView,
-  onUtilViewChange,
+  simProfileId,
+  onSimProfileChange,
   paused,
   onTogglePaused,
   drawerOpen,
   onToggleDrawer,
   connectionStatus,
-  isStale,
 }) => {
-  const peakTemp = [
-    frame.p_cluster.temp_c,
-    frame.e_cluster.temp_c,
-    frame.gpu.temp_c,
-  ].reduce<number | null>((acc, v) => {
-    if (v === null) return acc;
-    return acc === null ? v : Math.max(acc, v);
-  }, null);
+  const peakTemp = Object.values(snapshot.nodes).reduce<number | null>(
+    (acc, node) => {
+      if (node.temp_c == null) return acc;
+      return acc === null ? node.temp_c : Math.max(acc, node.temp_c);
+    },
+    null
+  );
 
-  const gpuVram = frame.memory.gpu_in_use_gb ?? 0;
+  const statusMeta: Record<
+    ConnectionStatus,
+    { dot: string; label: string }
+  > = {
+    connected: { dot: "bg-emerald-400", label: "WS Live" },
+    connecting: { dot: "bg-amber-400", label: "Connecting" },
+    disconnected: { dot: "bg-rose-400", label: "Offline" },
+    simulated: { dot: "bg-cyan-400", label: "SIM" },
+  };
+  const conn = statusMeta[connectionStatus];
 
   return (
     <header className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 bg-[#0d1322]/90 px-4 py-2.5 backdrop-blur-md">
-      {/* Brand */}
+      {/* Brand + Host Info */}
       <div className="flex items-center gap-2.5">
         <div className="font-mono-tabular flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-400/40 bg-cyan-500/15 text-xs font-bold text-cyan-300">
-          M1
+          SV
         </div>
         <div>
           <h1 className="text-sm font-semibold tracking-tight text-slate-50">
-            Apple M1 Telemetry Console
+            {manifest.host.cpu_model}
           </h1>
           <p className="text-xs text-slate-400">
-            4P+4E CPU • 8-Core GPU • 16-Core ANE • 16 GB UMA
+            {manifest.host.os} · {manifest.host.arch} · {manifest.nodes.length} components
+            {manifest.host.is_unified_memory ? " · Unified Memory" : ""}
           </p>
         </div>
       </div>
 
-      {/* Global Metrics (fixed widths prevent CLS) */}
+      {/* System Power / Thermal / Fan Readout */}
       <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-800 bg-[#111827]/90 px-3.5 py-1.5">
-        <div className="w-[68px]">
-          <div className="text-xs text-slate-400">SoC</div>
-          <div className="font-mono-tabular text-sm font-bold text-cyan-300">
-            {frame.soc_power_watts.toFixed(1)} W
-          </div>
-        </div>
-        <div className="h-6 w-px bg-slate-800" />
-        <div className="w-[68px]">
+        <div className="w-[74px]">
           <div className="text-xs text-slate-400">System</div>
-          <div className="font-mono-tabular text-sm font-semibold text-slate-100">
-            {frame.sys_power_watts != null
-              ? `${frame.sys_power_watts.toFixed(1)} W`
+          <div className="font-mono-tabular text-sm font-bold text-cyan-300">
+            {snapshot.sys_power_watts != null
+              ? `${snapshot.sys_power_watts.toFixed(1)} W`
               : "N/A"}
           </div>
         </div>
         <div className="h-6 w-px bg-slate-800" />
-        <div className="w-[68px]">
-          <div className="text-xs text-slate-400">Temp</div>
+        <div className="w-[72px]">
+          <div className="text-xs text-slate-400">Peak Temp</div>
           <div className="font-mono-tabular text-sm font-bold text-slate-100">
             {peakTemp !== null ? `${peakTemp.toFixed(1)} °C` : "N/A"}
           </div>
         </div>
         <div className="h-6 w-px bg-slate-800" />
-        <div className="w-[74px]">
+        <div className="w-[76px]">
           <div className="text-xs text-slate-400">Fan</div>
           <div className="font-mono-tabular text-sm font-semibold text-slate-200">
-            {frame.fan_rpm != null ? `${frame.fan_rpm} rpm` : "N/A"}
-          </div>
-        </div>
-        <div className="h-6 w-px bg-slate-800" />
-        <div className="w-[96px]">
-          <div className="text-xs text-slate-400">UMA / VRAM</div>
-          <div className="font-mono-tabular text-sm font-semibold text-slate-100">
-            {frame.memory.used_gb.toFixed(1)} / {gpuVram.toFixed(1)}G
+            {snapshot.fan_rpm != null ? `${snapshot.fan_rpm} rpm` : "N/A"}
           </div>
         </div>
       </div>
 
       {/* Controls */}
       <div className="flex flex-wrap items-center gap-2">
-        {frame.thermal_throttle && (
-          <span className="rounded-lg border border-red-500/50 bg-red-500/15 px-2.5 py-1 text-xs font-semibold text-red-300">
+        {snapshot.thermal_throttle && (
+          <span className="rounded-lg border border-rose-500/50 bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-300">
             ◆ THROTTLE
           </span>
         )}
 
-        {mode === "live" && isStale && !paused && (
-          <span className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-xs font-semibold text-amber-300">
-            ▲ STALE
-          </span>
-        )}
-
-        {mode === "live" && (
-          <span className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#111827] px-2.5 py-1 text-xs font-medium text-slate-300">
-            <span
-              className={`h-2 w-2 rounded-full ${
-                connectionStatus === "connected" && !isStale
-                  ? "bg-emerald-400"
-                  : connectionStatus === "connecting" ||
-                      connectionStatus === "reconnecting"
-                    ? "bg-amber-400"
-                    : "bg-red-400"
-              }`}
-            />
-            {connectionStatus === "connected"
-              ? "WS"
-              : connectionStatus === "reconnecting"
-                ? "Retry"
-                : "Init"}
-          </span>
-        )}
+        <span
+          className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#111827] px-2.5 py-1 text-xs font-medium text-slate-200"
+          aria-live="polite"
+        >
+          <span className={`h-2 w-2 rounded-full ${conn.dot}`} />
+          {conn.label}
+        </span>
 
         <button
           type="button"
           onClick={onTogglePaused}
           title="Pause / Resume live updates (Space)"
-          className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-cyan-400 ${
+          className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-cyan-400 ${
             paused
               ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
               : "border-slate-700 bg-[#161f30] text-slate-200 hover:border-cyan-400/50"
@@ -169,43 +143,13 @@ export const TopHud: React.FC<TopHudProps> = ({
         <div
           className="inline-flex rounded-lg border border-slate-700 bg-[#111827] p-0.5"
           role="group"
-          aria-label="Utilization Metric View"
-        >
-          <button
-            type="button"
-            onClick={() => onUtilViewChange("scaled")}
-            title="Frequency-scaled utilization (S)"
-            className={`cursor-pointer rounded-md px-2 py-1 text-xs font-semibold transition-colors ${
-              utilView === "scaled"
-                ? "bg-emerald-500/20 text-emerald-200"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            SCALED
-          </button>
-          <button
-            type="button"
-            onClick={() => onUtilViewChange("active")}
-            title="Raw active duty cycle (S)"
-            className={`cursor-pointer rounded-md px-2 py-1 text-xs font-semibold transition-colors ${
-              utilView === "active"
-                ? "bg-emerald-500/20 text-emerald-200"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            ACTIVE
-          </button>
-        </div>
-
-        <div
-          className="inline-flex rounded-lg border border-slate-700 bg-[#111827] p-0.5"
-          role="group"
           aria-label="Telemetry Data Source"
         >
           <button
             type="button"
             onClick={() => onModeChange("live")}
-            className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+            aria-pressed={mode === "live"}
+            className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-cyan-400 ${
               mode === "live"
                 ? "bg-cyan-500/20 text-cyan-200"
                 : "text-slate-400 hover:text-slate-200"
@@ -216,7 +160,8 @@ export const TopHud: React.FC<TopHudProps> = ({
           <button
             type="button"
             onClick={() => onModeChange("simulated")}
-            className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+            aria-pressed={mode === "simulated"}
+            className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-cyan-400 ${
               mode === "simulated"
                 ? "bg-cyan-500/20 text-cyan-200"
                 : "text-slate-400 hover:text-slate-200"
@@ -226,13 +171,29 @@ export const TopHud: React.FC<TopHudProps> = ({
           </button>
         </div>
 
+        {mode === "simulated" && (
+          <select
+            value={simProfileId}
+            onChange={(e) => onSimProfileChange(e.target.value)}
+            aria-label="Simulated hardware profile"
+            className="cursor-pointer rounded-lg border border-slate-700 bg-[#111827] px-2.5 py-1 text-xs font-medium text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+          >
+            {SIM_PROFILES.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
+
         <button
           type="button"
           onClick={onToggleDrawer}
-          className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-cyan-400 ${
+          aria-expanded={drawerOpen}
+          className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-cyan-400 ${
             drawerOpen
               ? "border-cyan-400/50 bg-cyan-500/15 text-cyan-200"
-              : "border-slate-700 bg-[#161f30] text-slate-300 hover:border-slate-500"
+              : "border-slate-700 bg-[#161f30] text-slate-200 hover:border-slate-500"
           }`}
         >
           {drawerOpen ? "Hide Panel" : "Panel"}
@@ -243,39 +204,23 @@ export const TopHud: React.FC<TopHudProps> = ({
 };
 
 export const BottomHud: React.FC<BottomHudProps> = ({
+  manifest,
   mode,
-  preset,
-  onPresetChange,
-  tickCount,
+  selectedCount,
 }) => (
   <footer className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-800/90 bg-[#0d1322]/90 px-4 py-2 backdrop-blur-md">
-    <div className="flex flex-wrap items-center gap-2">
-      <span className="text-xs font-medium text-slate-400">
-        {mode === "simulated" ? "Preset (1–4):" : "Source:"}
+    <div className="font-mono-tabular flex flex-wrap items-center gap-2 text-xs text-slate-300">
+      <span>
+        Host: <strong className="text-slate-100">{manifest.host.hostname}</strong>
       </span>
-      {mode === "simulated" ? (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {SIMULATOR_PRESETS.map((p, idx) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => onPresetChange(p.id)}
-              title={p.description}
-              className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs transition-colors ${
-                preset === p.id
-                  ? "border-cyan-400/60 bg-cyan-500/20 font-semibold text-cyan-200"
-                  : "border-slate-700 bg-[#161f30] font-medium text-slate-300 hover:border-slate-500"
-              }`}
-            >
-              {idx + 1}. {p.label}
-            </button>
-          ))}
-        </div>
-      ) : (
-        <span className="font-mono-tabular text-xs text-slate-300">
-          macmon (IOReport/SMC) + psutil @ 1 Hz • Tick #{tickCount} • Keys: Space (Pause), S (Scaled/Active)
-        </span>
-      )}
+      <span className="text-slate-500">·</span>
+      <span>
+        Showing {selectedCount}/{manifest.nodes.length} components
+      </span>
+      <span className="text-slate-500">·</span>
+      <span className="text-slate-400">
+        {mode === "simulated" ? "Simulated 1 Hz" : "Live WS /ws/v1/telemetry"} · Keys: Space (Pause), Esc (Close Panel)
+      </span>
     </div>
 
     {/* Non-color + Color Tier Legend */}
