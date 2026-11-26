@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.broadcaster import TRAINING_STEP_TTL_SECONDS, TelemetryBroadcaster
+from app.broadcaster_v1 import TRAINING_STEP_TTL_SECONDS, UniversalBroadcaster
 from app.contracts import TrainingStepMetrics
+from app.contracts_v1 import SCHEMA_VERSION_V1, WsEnvelope
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,6 +23,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+BUNDLED_STATIC = Path(__file__).resolve().parent / "static"
 FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
 
@@ -34,23 +37,30 @@ class TrainingStepPayload(BaseModel):
     loss: float | None = Field(default=None)
 
 
-def create_app(broadcaster: TelemetryBroadcaster | None = None) -> FastAPI:
-    hub = broadcaster or TelemetryBroadcaster()
+def create_app(
+    broadcaster: UniversalBroadcaster | None = None,
+    auth_token: str | None = None,
+    require_auth_for_training: bool = False,
+) -> FastAPI:
+    hub = broadcaster or UniversalBroadcaster()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.broadcaster = hub
         await hub.start()
-        logger.info("M1 Telemetry backend started")
+        logger.info(
+            "Silicon Viz backend started (probes=%s)",
+            getattr(hub, "active_probe_ids", []),
+        )
         try:
             yield
         finally:
             await hub.stop()
-            logger.info("M1 Telemetry backend stopped")
+            logger.info("Silicon Viz backend stopped")
 
     app = FastAPI(
-        title="Apple M1 Hardware Telemetry Visualizer",
-        version="0.2.0",
+        title="Silicon Viz — Universal Hardware Telemetry",
+        version="1.0.0",
         lifespan=lifespan,
     )
 
@@ -67,20 +77,45 @@ def create_app(broadcaster: TelemetryBroadcaster | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    @app.get("/health")
-    async def health() -> dict[str, object]:
-        latest = hub.latest_frame
+    def _health_payload() -> dict[str, object]:
+        latest = getattr(hub, "latest_snapshot", None)
         return {
             "status": "ok",
-            "collector_pid": hub.collector_pid,
+            "schema_version": SCHEMA_VERSION_V1,
+            "active_probes": getattr(hub, "active_probe_ids", []),
             "subscribers": hub.subscriber_count,
             "frames_emitted": hub.frame_count,
             "training_hook_active": hub.get_active_training_step() is not None,
             "last_timestamp": latest.timestamp.isoformat() if latest else None,
         }
 
+    @app.get("/api/v1/health")
+    @app.get("/health")
+    async def health() -> dict[str, object]:
+        return _health_payload()
+
+    @app.get("/api/v1/topology")
+    async def get_topology() -> dict[str, object]:
+        if hub.manifest is None:
+            raise HTTPException(status_code=503, detail="Topology discovery pending")
+        return hub.manifest.model_dump(mode="json")
+
+    @app.post("/api/v1/training/step")
     @app.post("/api/training/step")
-    async def ingest_training_step(payload: TrainingStepPayload) -> dict[str, object]:
+    async def ingest_training_step(
+        payload: TrainingStepPayload,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, object]:
+        if require_auth_for_training:
+            if not auth_token:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Training step hook disabled on non-loopback host without --auth-token",
+                )
+            expected = f"Bearer {auth_token}"
+            if not authorization or not hmac.compare_digest(authorization, expected):
+                raise HTTPException(status_code=401, detail="Invalid bearer token")
+
         metrics = TrainingStepMetrics(
             run_name=payload.run_name,
             step=payload.step,
@@ -98,14 +133,17 @@ def create_app(broadcaster: TelemetryBroadcaster | None = None) -> FastAPI:
         hub.set_training_step(metrics)
         return {"status": "ok", "ttl_seconds": TRAINING_STEP_TTL_SECONDS}
 
-    @app.websocket("/ws/telemetry")
-    async def telemetry_ws(websocket: WebSocket) -> None:
+    async def _stream_ws(websocket: WebSocket) -> None:
         await websocket.accept()
         try:
+            if hub.manifest is not None:
+                topo_env = WsEnvelope(type="topology", payload=hub.manifest)
+                await websocket.send_text(topo_env.model_dump_json())
             async with hub.subscribe() as queue:
                 while True:
-                    frame = await queue.get()
-                    await websocket.send_text(frame.model_dump_json())
+                    snap = await queue.get()
+                    env = WsEnvelope(type="snapshot", payload=snap)
+                    await websocket.send_text(env.model_dump_json())
         except WebSocketDisconnect:
             pass
         except asyncio.CancelledError:
@@ -113,8 +151,17 @@ def create_app(broadcaster: TelemetryBroadcaster | None = None) -> FastAPI:
         except Exception as exc:
             logger.debug("WebSocket closed with error: %s", exc)
 
-    if FRONTEND_DIST.is_dir():
-        app.mount("/", StaticFiles(directory=str(FRONTEND_DIST), html=True), name="static")
+    @app.websocket("/ws/v1/telemetry")
+    async def telemetry_ws_v1(websocket: WebSocket) -> None:
+        await _stream_ws(websocket)
+
+    @app.websocket("/ws/telemetry")
+    async def telemetry_ws_legacy(websocket: WebSocket) -> None:
+        await _stream_ws(websocket)
+
+    static_dir = BUNDLED_STATIC if BUNDLED_STATIC.is_dir() else FRONTEND_DIST
+    if static_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static")
 
     return app
 
