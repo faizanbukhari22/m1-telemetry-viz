@@ -106,6 +106,18 @@ def infer_edges(nodes: list[HardwareNode], is_unified_memory: bool) -> list[BusE
                         label="VRAM Bus",
                     )
                 )
+        elif n.kind == "npu":
+            host_node = primary_cpu or ram_id
+            if host_node:
+                edges.append(
+                    BusEdge(
+                        id=f"edge.{host_node}__{n.id}",
+                        source=host_node,
+                        target=n.id,
+                        bus_type="pcie",
+                        label="PCIe Bus",
+                    )
+                )
         elif n.kind == "storage" and ram_id:
             edges.append(
                 BusEdge(
@@ -180,7 +192,17 @@ class DiscoveryOrchestrator:
         return self._manifest
 
     async def discover(self) -> TopologyManifest:
-        supported = [p for p in self._candidate_probes if p.is_supported()]
+        supported: list[ProbeV1] = []
+        for p in self._candidate_probes:
+            try:
+                if p.is_supported():
+                    supported.append(p)
+            except Exception as exc:
+                logger.warning(
+                    "Probe %s is_supported() failed: %s",
+                    getattr(p, "probe_id", repr(p)),
+                    exc,
+                )
 
         async def _run_one(
             probe: ProbeV1,

@@ -39,10 +39,13 @@ class AmdGpuProbe:
         for card in sorted(candidates, key=lambda p: int(p.name[4:])):
             dev = card / "device"
             vendor_file = dev / "vendor"
-            if (
-                vendor_file.is_file()
-                and vendor_file.read_text().strip().lower() == _AMD_VENDOR_ID
-            ):
+            try:
+                if not vendor_file.is_file():
+                    continue
+                vendor_text = vendor_file.read_text()
+            except OSError:
+                continue
+            if vendor_text.strip().lower() == _AMD_VENDOR_ID:
                 found.append((idx, dev))
                 idx += 1
         return found

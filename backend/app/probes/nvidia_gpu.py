@@ -65,8 +65,9 @@ class NvidiaGpuProbe:
     probe_id: str = "nvidia_gpu"
     probe_api_version: Literal[1] = 1
 
-    def __init__(self, read_timeout_s: float = 5.0) -> None:
+    def __init__(self, read_timeout_s: float = 5.0, restart_backoff_s: float = 1.0) -> None:
         self._read_timeout_s = read_timeout_s
+        self._restart_backoff_s = restart_backoff_s
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._latest_nodes: dict[str, NodeMetrics] = {}
@@ -126,7 +127,7 @@ class NvidiaGpuProbe:
         )
 
     async def _watch_loop(self) -> None:
-        backoff = 1.0
+        backoff = self._restart_backoff_s
         while True:
             try:
                 self._proc = await asyncio.create_subprocess_exec(
@@ -139,7 +140,7 @@ class NvidiaGpuProbe:
                     stderr=asyncio.subprocess.DEVNULL,
                 )
                 assert self._proc.stdout is not None
-                backoff = 1.0
+                backoff = self._restart_backoff_s
                 while True:
                     line = await asyncio.wait_for(
                         self._proc.stdout.readline(), timeout=self._read_timeout_s
@@ -163,11 +164,17 @@ class NvidiaGpuProbe:
 
     async def _terminate_proc(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
-            self._proc.terminate()
             try:
+                self._proc.terminate()
                 await asyncio.wait_for(self._proc.wait(), timeout=1.5)
+            except ProcessLookupError:
+                pass
             except asyncio.TimeoutError:
-                self._proc.kill()
+                try:
+                    self._proc.kill()
+                    await self._proc.wait()
+                except ProcessLookupError:
+                    pass
         self._proc = None
 
     async def sample(self) -> ProbeSample:

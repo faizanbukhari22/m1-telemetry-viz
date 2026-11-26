@@ -110,17 +110,22 @@ class UniversalBroadcaster:
                 pass
 
     async def _run_loop(self) -> None:
-        try:
-            while True:
-                t0 = self._clock_fn()
+        backoff = max(0.05, self._interval_s)
+        while True:
+            t0 = self._clock_fn()
+            try:
                 snap = await self._orchestrator.sample_once()
                 self.publish(snap)
-                elapsed = self._clock_fn() - t0
-                await asyncio.sleep(max(0.05, self._interval_s - elapsed))
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            logger.exception("Universal producer loop error: %s", exc)
+                backoff = max(0.05, self._interval_s)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("Universal producer loop error: %s", exc)
+                await asyncio.sleep(backoff)
+                backoff = min(15.0, backoff * 2.0)
+                continue
+            elapsed = self._clock_fn() - t0
+            await asyncio.sleep(max(0.05, self._interval_s - elapsed))
 
     @asynccontextmanager
     async def subscribe(self) -> AsyncIterator[asyncio.Queue[TelemetrySnapshot]]:

@@ -122,3 +122,26 @@ def test_training_step_returns_403_when_auth_required_without_token() -> None:
     with TestClient(app) as client:
         resp = client.post("/api/v1/training/step", json=payload)
         assert resp.status_code == 403
+
+
+def test_training_step_rejects_non_ascii_authorization_with_401() -> None:
+    app = create_app(
+        broadcaster=_make_hub(),
+        auth_token="secret-123",
+        require_auth_for_training=True,
+    )
+    payload = {
+        "run_name": "demo",
+        "step": 1,
+        "data_load_ms": 5.0,
+        "forward_backward_ms": 20.0,
+        "optimizer_sync_ms": 2.0,
+    }
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for encoding in ("latin-1", "utf-8"):
+            resp = client.post(
+                "/api/v1/training/step",
+                json=payload,
+                headers=[(b"authorization", "Bearer café".encode(encoding))],
+            )
+            assert resp.status_code == 401

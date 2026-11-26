@@ -113,7 +113,9 @@ def create_app(
                     detail="Training step hook disabled on non-loopback host without --auth-token",
                 )
             expected = f"Bearer {auth_token}"
-            if not authorization or not hmac.compare_digest(authorization, expected):
+            if not authorization or not hmac.compare_digest(
+                authorization.encode("utf-8"), expected.encode("utf-8")
+            ):
                 raise HTTPException(status_code=401, detail="Invalid bearer token")
 
         metrics = TrainingStepMetrics(

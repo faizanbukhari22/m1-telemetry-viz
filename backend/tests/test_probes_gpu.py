@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 import pytest
 
@@ -89,3 +90,160 @@ async def test_amd_gpu_probe_ignores_non_amd_vendors(tmp_path: Path):
     assert probe.is_supported() is False
     disc = await probe.discover()
     assert disc.nodes == []
+
+
+@pytest.mark.asyncio
+async def test_amd_gpu_probe_skips_unreadable_vendor_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    bad_dev = tmp_path / "card0" / "device"
+    bad_dev.mkdir(parents=True)
+    bad_vendor = bad_dev / "vendor"
+    bad_vendor.write_text("0x1002\n")
+
+    good_dev = tmp_path / "card1" / "device"
+    good_dev.mkdir(parents=True)
+    (good_dev / "vendor").write_text("0x1002\n")
+    (good_dev / "gpu_busy_percent").write_text("55\n")
+
+    orig_read_text = Path.read_text
+
+    def guarded_read_text(self: Path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self == bad_vendor:
+            raise PermissionError("permission denied")
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded_read_text)
+
+    probe = AmdGpuProbe(drm_root=tmp_path)
+    assert probe.is_supported() is True
+    disc = await probe.discover()
+    assert [n.id for n in disc.nodes] == ["gpu.0"]
+    sample = await probe.sample()
+    assert sample.nodes["gpu.0"].utilization_pct == 55.0
+
+
+class _FakeStdout:
+    def __init__(self, items: list[bytes | str]) -> None:
+        self._items = list(items)
+
+    async def readline(self) -> bytes:
+        if not self._items:
+            return b""
+        item = self._items.pop(0)
+        if item == "STALL":
+            await asyncio.sleep(5.0)
+            return b""
+        if item == "HOLD":
+            await asyncio.sleep(5.0)
+            return b""
+        assert isinstance(item, bytes)
+        return item
+
+
+class _FakeProcess:
+    def __init__(self, items: list[bytes | str]) -> None:
+        self.stdout = _FakeStdout(items)
+        self.returncode: int | None = None
+        self.terminated = False
+
+    def terminate(self) -> None:
+        self.terminated = True
+        self.returncode = -15
+
+    def kill(self) -> None:
+        self.terminated = True
+        self.returncode = -9
+
+    async def wait(self) -> int:
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+
+@pytest.mark.asyncio
+async def test_nvidia_gpu_probe_watch_loop_restarts_on_eof_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    spawns: list[_FakeProcess] = []
+
+    async def fake_exec(*args, **kwargs):  # type: ignore[no-untyped-def]
+        if len(spawns) == 0:
+            proc = _FakeProcess([b"0, RTX 4090, 40, 2000, 180.0, 58, 8192, 24576\n", b""])
+        elif len(spawns) == 1:
+            proc = _FakeProcess(["STALL"])
+        else:
+            proc = _FakeProcess(
+                [b"0, RTX 4090, 91, 2520, 340.0, 74, 20480, 24576\n", "HOLD"]
+            )
+        spawns.append(proc)
+        return proc
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+    probe = NvidiaGpuProbe(read_timeout_s=0.05, restart_backoff_s=0.01)
+    await probe.start()
+    try:
+        for _ in range(100):
+            s = await probe.sample()
+            if "gpu.0" in s.nodes and s.nodes["gpu.0"].utilization_pct == 91.0:
+                break
+            await asyncio.sleep(0.02)
+        s = await probe.sample()
+        assert len(spawns) >= 3
+        assert s.nodes["gpu.0"].utilization_pct == 91.0
+        assert spawns[0].terminated is True
+        assert spawns[1].terminated is True
+    finally:
+        await probe.stop()
+
+
+@pytest.mark.asyncio
+async def test_nvidia_gpu_probe_terminate_proc_handles_process_lookup_error():
+    class _GoneOnTerminate:
+        returncode = None
+
+        def terminate(self) -> None:
+            raise ProcessLookupError
+
+        def kill(self) -> None:
+            raise AssertionError("kill should not be called")
+
+        async def wait(self) -> int:
+            return 0
+
+    class _GoneOnKillAndWait:
+        returncode = None
+
+        def terminate(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            raise ProcessLookupError
+
+        async def wait(self) -> int:
+            await asyncio.sleep(5.0)
+            return 0
+
+    class _GoneOnSecondWait:
+        returncode = None
+
+        def __init__(self) -> None:
+            self.wait_calls = 0
+
+        def terminate(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            return None
+
+        async def wait(self) -> int:
+            self.wait_calls += 1
+            if self.wait_calls == 1:
+                await asyncio.sleep(5.0)
+            raise ProcessLookupError
+
+    probe = NvidiaGpuProbe()
+    for fake in (_GoneOnTerminate(), _GoneOnKillAndWait(), _GoneOnSecondWait()):
+        probe._proc = fake  # type: ignore[assignment]
+        await probe._terminate_proc()
+        assert probe._proc is None

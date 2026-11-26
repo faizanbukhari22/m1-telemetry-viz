@@ -212,3 +212,64 @@ async def test_universal_broadcaster_backpressure_and_training_ttl() -> None:
         hub.publish(_snap(5.0))
         s3 = q.get_nowait()
         assert s3.training_step is None
+
+
+def test_infer_edges_wires_discrete_npu_via_pcie() -> None:
+    nodes_with_cpu = [
+        HardwareNode(id="cpu.0", kind="cpu", label="CPU"),
+        HardwareNode(id="mem.ram", kind="memory", label="RAM"),
+        HardwareNode(id="npu.0", kind="npu", label="Discrete NPU"),
+    ]
+    edges = infer_edges(nodes_with_cpu, is_unified_memory=False)
+    pairs = {(e.source, e.target, e.bus_type) for e in edges}
+    assert ("cpu.0", "npu.0", "pcie") in pairs
+
+    nodes_ram_only = [
+        HardwareNode(id="mem.ram", kind="memory", label="RAM"),
+        HardwareNode(id="npu.0", kind="npu", label="Discrete NPU"),
+    ]
+    ram_edges = infer_edges(nodes_ram_only, is_unified_memory=False)
+    ram_pairs = {(e.source, e.target, e.bus_type) for e in ram_edges}
+    assert ("mem.ram", "npu.0", "pcie") in ram_pairs
+
+
+@pytest.mark.asyncio
+async def test_orchestrator_isolates_is_supported_exception() -> None:
+    class _BrokenSupportProbe(_FakeProbe):
+        def is_supported(self) -> bool:
+            raise RuntimeError("broken support check")
+
+    good = _FakeProbe("good", [HardwareNode(id="cpu.0", kind="cpu", label="CPU")])
+    broken = _BrokenSupportProbe("broken", [HardwareNode(id="gpu.0", kind="gpu", label="GPU")])
+    orch = DiscoveryOrchestrator(probes=[broken, good])
+    manifest = await orch.discover()
+    assert orch.active_probe_ids == ["good"]
+    assert [n.id for n in manifest.nodes] == ["cpu.0"]
+
+
+@pytest.mark.asyncio
+async def test_universal_broadcaster_survives_transient_sample_error() -> None:
+    class _FlakyOrchestrator(DiscoveryOrchestrator):
+        def __init__(self) -> None:
+            super().__init__(probes=[])
+            self.calls = 0
+
+        async def sample_once(self) -> TelemetrySnapshot:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("transient sample failure")
+            return TelemetrySnapshot(
+                timestamp=datetime.now(timezone.utc),
+                sys_power_watts=42.0,
+            )
+
+    orch = _FlakyOrchestrator()
+    hub = UniversalBroadcaster(orchestrator=orch, interval_s=0.05)
+    await hub.start()
+    try:
+        async with hub.subscribe() as q:
+            snap = await asyncio.wait_for(q.get(), timeout=1.5)
+            assert snap.sys_power_watts == 42.0
+            assert orch.calls >= 2
+    finally:
+        await hub.stop()

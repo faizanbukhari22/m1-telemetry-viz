@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import platform
 import shutil
 import subprocess
@@ -48,6 +49,41 @@ def _detect_apple_chip() -> str:
     return "Apple Silicon"
 
 
+def resolve_macmon_binary() -> str | None:
+    """Locate the `macmon` binary, checking PATH and standard Homebrew locations."""
+    found = shutil.which("macmon")
+    if found:
+        return found
+    for candidate in ("/opt/homebrew/bin/macmon", "/usr/local/bin/macmon"):
+        resolved = shutil.which(candidate)
+        if resolved:
+            return resolved
+    return None
+
+
+def _safe_float(val: Any, default: float | None = None) -> float | None:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
+def _safe_int(val: Any, default: int | None = None) -> int | None:
+    num = _safe_float(val)
+    if num is None:
+        return default
+    return int(round(num))
+
+
+def _ratio_to_pct(ratio: float | None) -> float | None:
+    if ratio is None:
+        return None
+    return round(max(0.0, min(100.0, ratio * 100.0)), 1)
+
+
 def _scaled_pct(freq_mhz: int, active_ratio: float, peak_mhz: int) -> float:
     active = max(0.0, min(1.0, active_ratio))
     effective_peak = max(peak_mhz, freq_mhz, 1)
@@ -55,9 +91,39 @@ def _scaled_pct(freq_mhz: int, active_ratio: float, peak_mhz: int) -> float:
 
 
 def _clamp_temp(val: Any) -> float | None:
-    if val is None:
+    num = _safe_float(val)
+    if num is None:
         return None
-    return round(max(0.0, min(130.0, float(val))), 1)
+    return round(max(0.0, min(130.0, num)), 1)
+
+
+def _extract_cluster(
+    raw: dict[str, Any], prefix: str, peak_mhz: int
+) -> tuple[int, float, float | None]:
+    usage = raw.get(f"{prefix}_usage")
+    freq: int | None = None
+    scaled_ratio: float | None = None
+    if isinstance(usage, (list, tuple)):
+        if len(usage) >= 1:
+            freq = _safe_int(usage[0])
+        if len(usage) >= 2:
+            scaled_ratio = _safe_float(usage[1])
+
+    if freq is None:
+        freq = _safe_int(raw.get(f"{prefix}_freq_mhz"), 0) or 0
+    freq = max(0, freq)
+
+    active_ratio = _safe_float(raw.get(f"{prefix}_active_ratio"))
+    active_pct = _ratio_to_pct(active_ratio)
+
+    if scaled_ratio is not None:
+        util_pct = _ratio_to_pct(scaled_ratio) or 0.0
+    elif active_ratio is not None:
+        util_pct = _scaled_pct(freq, active_ratio, peak_mhz)
+    else:
+        util_pct = 0.0
+
+    return freq, util_pct, active_pct
 
 
 def parse_macmon_payload(
@@ -66,57 +132,85 @@ def parse_macmon_payload(
     """Convert one `macmon pipe` JSON payload into normalized ProbeSample nodes."""
     e_peak, p_peak, g_peak = clocks
 
-    e_freq, e_active = raw.get("ecpu_usage", [0, 0.0])
-    p_freq, p_active = raw.get("pcpu_usage", [0, 0.0])
-    g_freq, g_active = raw.get("gpu_usage", [0, 0.0])
+    e_freq, e_util, e_active = _extract_cluster(raw, "ecpu", e_peak)
+    p_freq, p_util, p_active = _extract_cluster(raw, "pcpu", p_peak)
+    g_freq, g_util, g_active = _extract_cluster(raw, "gpu", g_peak)
 
-    e_util = _scaled_pct(int(e_freq), float(e_active), e_peak)
-    p_util = _scaled_pct(int(p_freq), float(p_active), p_peak)
-    g_util = _scaled_pct(int(g_freq), float(g_active), g_peak)
+    cpu_power = max(0.0, _safe_float(raw.get("cpu_power"), 0.0) or 0.0)
+    gpu_power = max(0.0, _safe_float(raw.get("gpu_power"), 0.0) or 0.0)
+    ane_power = max(0.0, _safe_float(raw.get("ane_power"), 0.0) or 0.0)
+    ram_power = max(0.0, _safe_float(raw.get("ram_power"), 0.0) or 0.0)
 
-    cpu_power = max(0.0, float(raw.get("cpu_power", 0.0)))
-    gpu_power = max(0.0, float(raw.get("gpu_power", 0.0)))
-    ane_power = max(0.0, float(raw.get("ane_power", 0.0)))
-    ram_power = max(0.0, float(raw.get("ram_power", 0.0)))
-    sys_power = raw.get("sys_power")
-    sys_power_f = max(0.0, float(sys_power)) if sys_power is not None else None
+    sys_power_raw = raw.get("sys_power")
+    if sys_power_raw is None:
+        sys_power_raw = raw.get("all_power")
+    if sys_power_raw is None:
+        sys_power_raw = raw.get("chip_power")
+    sys_power_f = _safe_float(sys_power_raw)
+    if sys_power_f is not None:
+        sys_power_f = max(0.0, sys_power_f)
 
-    temp = raw.get("temp") or {}
+    temp_raw = raw.get("temp")
+    temp = temp_raw if isinstance(temp_raw, dict) else {}
     cpu_temp = _clamp_temp(temp.get("cpu_temp_avg"))
     gpu_temp = _clamp_temp(temp.get("gpu_temp_avg"))
 
-    mem = raw.get("memory") or {}
-    ram_used_gb = round(max(0.0, float(mem.get("ram_usage", 0.0))) / (1024**3), 2)
-    ram_total_gb = round(max(1.0, float(mem.get("ram_total", 1024**3))) / (1024**3), 2)
-    swap_used_gb = round(max(0.0, float(mem.get("swap_usage", 0.0))) / (1024**3), 2)
-    mem_pct = round(min(100.0, (ram_used_gb / ram_total_gb) * 100.0), 1)
+    mem_raw = raw.get("memory")
+    mem = mem_raw if isinstance(mem_raw, dict) else {}
+    ram_usage_b = max(0.0, _safe_float(mem.get("ram_usage"), 0.0) or 0.0)
+    ram_total_raw = _safe_float(mem.get("ram_total"))
+    ram_total_b = (
+        ram_total_raw
+        if ram_total_raw is not None and ram_total_raw > 0.0
+        else float(1024**3)
+    )
+    swap_usage_b = max(0.0, _safe_float(mem.get("swap_usage"), 0.0) or 0.0)
+
+    ram_used_gb = round(ram_usage_b / (1024**3), 2)
+    ram_total_gb = round(max(1.0, ram_total_b) / (1024**3), 2)
+    swap_used_gb = round(swap_usage_b / (1024**3), 2)
+    mem_pct = round(
+        min(100.0, max(0.0, (ram_usage_b / max(1.0, ram_total_b)) * 100.0)), 1
+    )
 
     ane_pct = round(min(100.0, (ane_power / 8.0) * 100.0), 1)
     throttle = bool(cpu_temp is not None and cpu_temp >= 95.0)
-    fan_rpm = raw.get("fan_rpm")
+
+    fan_rpm = _safe_int(raw.get("fan_rpm"))
+    if fan_rpm is not None and fan_rpm < 0:
+        fan_rpm = None
+    if fan_rpm is None:
+        fans = raw.get("fans")
+        if isinstance(fans, list):
+            for entry in fans:
+                if isinstance(entry, dict):
+                    rpm = _safe_int(entry.get("rpm"))
+                    if rpm is not None and rpm >= 0:
+                        fan_rpm = rpm
+                        break
 
     return ProbeSample(
         nodes={
             "cpu.e_cluster": NodeMetrics(
                 utilization_pct=e_util,
-                active_utilization_pct=round(max(0.0, min(100.0, float(e_active) * 100.0)), 1),
-                freq_mhz=max(0, int(e_freq)),
+                active_utilization_pct=e_active,
+                freq_mhz=e_freq,
                 power_watts=round(cpu_power * 0.25, 2),
                 temp_c=cpu_temp,
                 tier=classify_tier(e_util),
             ),
             "cpu.p_cluster": NodeMetrics(
                 utilization_pct=p_util,
-                active_utilization_pct=round(max(0.0, min(100.0, float(p_active) * 100.0)), 1),
-                freq_mhz=max(0, int(p_freq)),
+                active_utilization_pct=p_active,
+                freq_mhz=p_freq,
                 power_watts=round(cpu_power * 0.75, 2),
                 temp_c=cpu_temp,
                 tier=classify_tier(p_util),
             ),
             "gpu.0": NodeMetrics(
                 utilization_pct=g_util,
-                active_utilization_pct=round(max(0.0, min(100.0, float(g_active) * 100.0)), 1),
-                freq_mhz=max(0, int(g_freq)),
+                active_utilization_pct=g_active,
+                freq_mhz=g_freq,
                 power_watts=round(gpu_power, 2),
                 temp_c=gpu_temp,
                 tier=classify_tier(g_util),
@@ -136,7 +230,7 @@ def parse_macmon_payload(
             ),
         },
         sys_power_watts=round(sys_power_f, 2) if sys_power_f is not None else None,
-        fan_rpm=int(fan_rpm) if fan_rpm is not None and int(fan_rpm) >= 0 else None,
+        fan_rpm=fan_rpm,
         thermal_throttle=throttle,
     )
 
@@ -147,20 +241,30 @@ class AppleSiliconProbe:
     probe_id: str = "apple_silicon"
     probe_api_version: Literal[1] = 1
 
-    def __init__(self, interval_ms: int = 1000, read_timeout_s: float = 5.0) -> None:
+    def __init__(
+        self,
+        interval_ms: int = 1000,
+        read_timeout_s: float = 5.0,
+        restart_backoff_s: float = 1.0,
+    ) -> None:
         self._interval_ms = interval_ms
         self._read_timeout_s = read_timeout_s
+        self._restart_backoff_s = restart_backoff_s
         self._chip = "Apple Silicon"
         self._clocks = _DEFAULT_APPLE_CLOCKS
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._latest: ProbeSample = ProbeSample()
 
+    @staticmethod
+    def resolve_macmon_binary() -> str | None:
+        return resolve_macmon_binary()
+
     def is_supported(self) -> bool:
         return (
             platform.system() == "Darwin"
             and platform.machine().lower() in ("arm64", "aarch64")
-            and shutil.which("macmon") is not None
+            and self.resolve_macmon_binary() is not None
         )
 
     async def discover(self) -> ProbeDiscoveryResult:
@@ -225,11 +329,12 @@ class AppleSiliconProbe:
         )
 
     async def _watch_loop(self) -> None:
-        backoff = 1.0
+        backoff = self._restart_backoff_s
         while True:
             try:
+                binary = self.resolve_macmon_binary() or "macmon"
                 self._proc = await asyncio.create_subprocess_exec(
-                    "macmon",
+                    binary,
                     "pipe",
                     "-i",
                     str(self._interval_ms),
@@ -237,15 +342,23 @@ class AppleSiliconProbe:
                     stderr=asyncio.subprocess.DEVNULL,
                 )
                 assert self._proc.stdout is not None
-                backoff = 1.0
+                backoff = self._restart_backoff_s
                 while True:
                     line = await asyncio.wait_for(
                         self._proc.stdout.readline(), timeout=self._read_timeout_s
                     )
                     if not line:
                         break
-                    raw = json.loads(line.decode("utf-8", errors="ignore"))
-                    self._latest = parse_macmon_payload(raw, self._clocks)
+                    text = line.decode("utf-8", errors="ignore").strip()
+                    if not text:
+                        continue
+                    try:
+                        raw = json.loads(text)
+                    except json.JSONDecodeError:
+                        logger.debug("Skipping malformed macmon line")
+                        continue
+                    if isinstance(raw, dict):
+                        self._latest = parse_macmon_payload(raw, self._clocks)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -257,11 +370,17 @@ class AppleSiliconProbe:
 
     async def _terminate_proc(self) -> None:
         if self._proc is not None and self._proc.returncode is None:
-            self._proc.terminate()
             try:
+                self._proc.terminate()
                 await asyncio.wait_for(self._proc.wait(), timeout=1.5)
+            except ProcessLookupError:
+                pass
             except asyncio.TimeoutError:
-                self._proc.kill()
+                try:
+                    self._proc.kill()
+                    await self._proc.wait()
+                except ProcessLookupError:
+                    pass
         self._proc = None
 
     async def sample(self) -> ProbeSample:
