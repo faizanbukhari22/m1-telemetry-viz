@@ -21,6 +21,106 @@ export interface AnomalyEvent {
   message: string;
 }
 
+export interface AnomalyExtractionResult {
+  events: AnomalyEvent[];
+  nextCriticalNodes: Set<string>;
+  nextThrottle: boolean;
+}
+
+export interface SelectionReconcileResult {
+  selectedIds: Set<string>;
+  allSelected: boolean;
+}
+
+export function formatAnomalyTimestamp(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const formatted = d.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  return formatted.startsWith("24:") ? `00:${formatted.slice(3)}` : formatted;
+}
+
+export function computeReconnectDelayMs(attempt: number): number {
+  return Math.min(10_000, 1000 * 2 ** Math.max(0, attempt));
+}
+
+export function extractAnomaliesFromSnapshot(
+  snap: TelemetrySnapshot,
+  prevCriticalNodes: ReadonlySet<string>,
+  prevThrottle: boolean,
+  nextSeq: () => number = () => 0,
+): AnomalyExtractionResult {
+  const formattedTime = formatAnomalyTimestamp(snap.timestamp);
+  const events: AnomalyEvent[] = [];
+  const nextCriticalNodes = new Set<string>();
+
+  for (const [id, m] of Object.entries(snap.nodes)) {
+    if (m.tier === "critical") {
+      nextCriticalNodes.add(id);
+      if (!prevCriticalNodes.has(id)) {
+        let detail: string;
+        if (m.utilization_pct != null) {
+          detail = `${m.utilization_pct}%`;
+        } else if (m.read_mb_s != null || m.write_mb_s != null) {
+          const ioTotal = Math.round(((m.read_mb_s ?? 0) + (m.write_mb_s ?? 0)) * 10) / 10;
+          detail = `${ioTotal} MB/s`;
+        } else {
+          detail = "critical tier";
+        }
+        events.push({
+          id: `${snap.timestamp}-${id}-${nextSeq()}`,
+          timestamp: formattedTime,
+          nodeId: id,
+          message: `${id} reached critical load (${detail})`,
+        });
+      }
+    }
+  }
+
+  const nextThrottle = Boolean(snap.thermal_throttle);
+  if (nextThrottle && !prevThrottle) {
+    events.push({
+      id: `${snap.timestamp}-thermal-${nextSeq()}`,
+      timestamp: formattedTime,
+      nodeId: "thermal",
+      message: "Thermal throttling detected — sustained clock reduction active",
+    });
+  }
+
+  return { events, nextCriticalNodes, nextThrottle };
+}
+
+export function reconcileSelectedNodeIds(
+  prevSelected: ReadonlySet<string>,
+  prevManifest: TopologyManifest,
+  nextManifest: TopologyManifest,
+  wasAllSelectedFlag: boolean,
+): SelectionReconcileResult {
+  const validIds = new Set(nextManifest.nodes.map((n) => n.id));
+  const hadAllPrev =
+    wasAllSelectedFlag ||
+    (prevManifest.nodes.length > 0 &&
+      prevManifest.nodes.every((n) => prevSelected.has(n.id)));
+
+  if (hadAllPrev) {
+    return { selectedIds: validIds, allSelected: true };
+  }
+
+  const intersection = new Set([...prevSelected].filter((id) => validIds.has(id)));
+  if (intersection.size > 0) {
+    const allSelected =
+      nextManifest.nodes.length > 0 &&
+      nextManifest.nodes.every((n) => intersection.has(n.id));
+    return { selectedIds: intersection, allSelected };
+  }
+
+  return { selectedIds: validIds, allSelected: true };
+}
+
 function isAbortError(err: unknown): boolean {
   return (
     typeof err === "object" &&
@@ -71,40 +171,68 @@ export function useUniversalTelemetry() {
   );
   const [isOnlineDemoFallback, setIsOnlineDemoFallback] = useState(isStaticDemo);
 
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
+  const [initialSelection] = useState(() => {
     const saved = readInitialSelectedFromUrlOrStorage();
-    return new Set(saved ?? SIM_PROFILES[0].manifest.nodes.map((n) => n.id));
+    const defaultManifest = SIM_PROFILES[0].manifest;
+    const ids = new Set(saved ?? defaultManifest.nodes.map((n) => n.id));
+    const isAll =
+      saved === null ||
+      (defaultManifest.nodes.length > 0 &&
+        defaultManifest.nodes.every((n) => ids.has(n.id)));
+    return { ids, isAll };
   });
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => initialSelection.ids);
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const awaitingLiveSnapshotRef = useRef(false);
+  const manifestRef = useRef<TopologyManifest>(manifest);
+  manifestRef.current = manifest;
+  const prevManifestRef = useRef<TopologyManifest>(SIM_PROFILES[0].manifest);
+  const isAllSelectedRef = useRef<boolean>(initialSelection.isAll);
+  const prevCriticalRef = useRef<Set<string>>(new Set());
+  const prevThrottleRef = useRef<boolean>(false);
+  const anomalySeqRef = useRef<number>(0);
 
-  // Keep selectedIds valid whenever manifest changes
+  // Keep selectedIds valid whenever manifest changes, preserving "all selected" across profiles
   const reconcileSelection = useCallback((nextManifest: TopologyManifest) => {
-    const validIds = new Set(nextManifest.nodes.map((n) => n.id));
+    const prevManifest = prevManifestRef.current;
+    prevManifestRef.current = nextManifest;
     setSelectedIds((prev) => {
-      const intersection = new Set([...prev].filter((id) => validIds.has(id)));
-      return intersection.size > 0 ? intersection : validIds;
+      const res = reconcileSelectedNodeIds(
+        prev,
+        prevManifest,
+        nextManifest,
+        isAllSelectedRef.current,
+      );
+      isAllSelectedRef.current = res.allSelected;
+      return res.selectedIds;
     });
   }, []);
 
   // Persist selection to localStorage and URL
   useEffect(() => {
     const list = [...selectedIds];
+    const isAll =
+      manifest.nodes.length > 0 &&
+      manifest.nodes.every((n) => selectedIds.has(n.id));
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      if (isAll) {
+        localStorage.removeItem(STORAGE_KEY);
+      } else {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      }
     } catch {
       // ignore storage errors
     }
     const url = new URL(window.location.href);
-    if (list.length === manifest.nodes.length) {
+    if (isAll) {
       url.searchParams.delete("nodes");
     } else {
       url.searchParams.set("nodes", list.join(","));
     }
     window.history.replaceState({}, "", url.toString());
-  }, [selectedIds, manifest.nodes.length]);
+  }, [selectedIds, manifest.nodes]);
 
   useEffect(() => {
     const onVis = () => setIsPageHidden(document.hidden);
@@ -129,19 +257,22 @@ export function useUniversalTelemetry() {
         return next;
       });
 
-      const newAnomalies: AnomalyEvent[] = [];
-      for (const [id, m] of Object.entries(snap.nodes)) {
-        if (m.tier === "critical") {
-          newAnomalies.push({
-            id: `${snap.timestamp}-${id}`,
-            timestamp: snap.timestamp,
-            nodeId: id,
-            message: `${id} reached critical load (${m.utilization_pct ?? 0}%)`,
-          });
-        }
+      if (resetHistory) {
+        prevCriticalRef.current = new Set();
+        prevThrottleRef.current = false;
       }
-      if (newAnomalies.length > 0) {
-        setAnomalies((prev) => [...newAnomalies.reverse(), ...prev].slice(0, ANOMALY_LIMIT));
+
+      const { events, nextCriticalNodes, nextThrottle } = extractAnomaliesFromSnapshot(
+        snap,
+        prevCriticalRef.current,
+        prevThrottleRef.current,
+        () => anomalySeqRef.current++,
+      );
+      prevCriticalRef.current = nextCriticalNodes;
+      prevThrottleRef.current = nextThrottle;
+
+      if (events.length > 0) {
+        setAnomalies((prev) => [...events.reverse(), ...prev].slice(0, ANOMALY_LIMIT));
       }
     },
     [],
@@ -152,10 +283,63 @@ export function useUniversalTelemetry() {
     if (mode !== "live") return;
     let cancelled = false;
     let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectAttempt = 0;
     const controller = new AbortController();
+
+    const connectWs = () => {
+      if (cancelled) return;
+      setConnectionStatus("connecting");
+      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+      const socket = new WebSocket(`${proto}//${window.location.host}/ws/v1/telemetry`);
+      ws = socket;
+
+      socket.onopen = () => {
+        if (cancelled) return;
+        reconnectAttempt = 0;
+        setConnectionStatus("connected");
+      };
+
+      socket.onclose = () => {
+        if (cancelled) return;
+        setConnectionStatus("disconnected");
+        if (reconnectTimer !== null) {
+          window.clearTimeout(reconnectTimer);
+        }
+        const delayMs = computeReconnectDelayMs(reconnectAttempt);
+        reconnectAttempt += 1;
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          connectWs();
+        }, delayMs);
+      };
+
+      socket.onmessage = (ev: MessageEvent<unknown>) => {
+        if (cancelled || typeof ev.data !== "string") return;
+        try {
+          const env = JSON.parse(ev.data) as WsEnvelope;
+          if (env.type === "topology") {
+            setManifest(env.payload);
+            reconcileSelection(env.payload);
+            setHistoryByNode({});
+            prevCriticalRef.current = new Set();
+            prevThrottleRef.current = false;
+            awaitingLiveSnapshotRef.current = true;
+          } else if (env.type === "snapshot") {
+            const force = awaitingLiveSnapshotRef.current;
+            awaitingLiveSnapshotRef.current = false;
+            recordSnapshot(env.payload, { force });
+          }
+        } catch {
+          // Ignore malformed WebSocket messages
+        }
+      };
+    };
 
     setConnectionStatus("connecting");
     setHistoryByNode({});
+    prevCriticalRef.current = new Set();
+    prevThrottleRef.current = false;
     awaitingLiveSnapshotRef.current = true;
 
     fetch("/api/v1/topology", { signal: controller.signal })
@@ -168,35 +352,11 @@ export function useUniversalTelemetry() {
         setManifest(topo);
         reconcileSelection(topo);
         setHistoryByNode({});
+        prevCriticalRef.current = new Set();
+        prevThrottleRef.current = false;
         awaitingLiveSnapshotRef.current = true;
         setIsOnlineDemoFallback(false);
-
-        const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-        ws = new WebSocket(`${proto}//${window.location.host}/ws/v1/telemetry`);
-        ws.onopen = () => {
-          if (!cancelled) setConnectionStatus("connected");
-        };
-        ws.onclose = () => {
-          if (!cancelled) setConnectionStatus("disconnected");
-        };
-        ws.onmessage = (ev: MessageEvent<unknown>) => {
-          if (cancelled || typeof ev.data !== "string") return;
-          try {
-            const env = JSON.parse(ev.data) as WsEnvelope;
-            if (env.type === "topology") {
-              setManifest(env.payload);
-              reconcileSelection(env.payload);
-              setHistoryByNode({});
-              awaitingLiveSnapshotRef.current = true;
-            } else if (env.type === "snapshot") {
-              const force = awaitingLiveSnapshotRef.current;
-              awaitingLiveSnapshotRef.current = false;
-              recordSnapshot(env.payload, { force });
-            }
-          } catch {
-            // Ignore malformed WebSocket messages
-          }
-        };
+        connectWs();
       })
       .catch((err: unknown) => {
         if (cancelled || isAbortError(err)) return;
@@ -208,7 +368,17 @@ export function useUniversalTelemetry() {
     return () => {
       cancelled = true;
       controller.abort();
-      ws?.close();
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        ws.onopen = null;
+        ws.onclose = null;
+        ws.onmessage = null;
+        ws.close();
+        ws = null;
+      }
     };
   }, [mode, reconcileSelection, recordSnapshot]);
 
@@ -241,20 +411,33 @@ export function useUniversalTelemetry() {
       } else {
         next.add(id);
       }
+      isAllSelectedRef.current =
+        manifestRef.current.nodes.length > 0 &&
+        manifestRef.current.nodes.every((n) => next.has(n.id));
       return next;
     });
   }, []);
 
   const selectAll = useCallback(() => {
-    setSelectedIds(new Set(manifest.nodes.map((n) => n.id)));
-  }, [manifest.nodes]);
+    isAllSelectedRef.current = true;
+    setSelectedIds(new Set(manifestRef.current.nodes.map((n) => n.id)));
+  }, []);
 
   const soloNode = useCallback((id: string) => {
+    isAllSelectedRef.current =
+      manifestRef.current.nodes.length === 1 &&
+      manifestRef.current.nodes[0].id === id;
     setSelectedIds(new Set([id]));
   }, []);
 
   const applyPreset = useCallback((ids: string[]) => {
-    if (ids.length > 0) setSelectedIds(new Set(ids));
+    if (ids.length > 0) {
+      const next = new Set(ids);
+      isAllSelectedRef.current =
+        manifestRef.current.nodes.length > 0 &&
+        manifestRef.current.nodes.every((n) => next.has(n.id));
+      setSelectedIds(next);
+    }
   }, []);
 
   const togglePaused = useCallback(() => setPaused((p) => !p), []);

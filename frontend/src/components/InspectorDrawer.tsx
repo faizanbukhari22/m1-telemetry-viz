@@ -1,5 +1,5 @@
 import React from "react";
-import type { AnomalyEvent } from "../hooks/useUniversalTelemetry";
+import { type AnomalyEvent, formatAnomalyTimestamp } from "../hooks/useUniversalTelemetry";
 import type {
   HardwareNode,
   LoadTier,
@@ -312,11 +312,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                         backgroundColor: `${p.accent}14`,
                       }}
                     >
-                      <div className="font-mono-tabular flex items-center justify-between">
-                        <span style={{ color: p.accentSoft }} className="font-bold">
+                      <div className="font-mono-tabular flex items-center justify-between gap-2">
+                        <span style={{ color: p.accentSoft }} className="truncate font-bold">
                           {p.symbol} {item.nodeId}
                         </span>
-                        <span className="text-slate-400">{item.timestamp}</span>
+                        <span className="shrink-0 text-slate-400">
+                          {formatAnomalyTimestamp(item.timestamp)}
+                        </span>
                       </div>
                       <p className="text-slate-200">{item.message}</p>
                     </div>

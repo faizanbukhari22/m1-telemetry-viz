@@ -88,7 +88,7 @@ export function UniversalBoard({
         <svg
           viewBox={`0 0 ${layout.width} ${layout.height}`}
           className="h-full w-full select-none"
-          role="img"
+          role="region"
           aria-label="Universal Hardware Telemetry Board"
         >
           <defs>

@@ -26,6 +26,7 @@ describe("UniversalBoard & ComponentFilterBar", () => {
         />
       );
       expect(boardHtml).toContain("Universal Hardware Telemetry Board");
+      expect(boardHtml).toContain('role="region"');
       expect(boardHtml).not.toContain("NaN");
 
       const filterHtml = renderToStaticMarkup(
@@ -118,5 +119,33 @@ describe("UniversalBoard & ComponentFilterBar", () => {
       />
     );
     expect(html).toContain("stroke-dasharray=\"8 6\"");
+  });
+
+  it("renders compact HH:MM:SS timestamps in InspectorDrawer anomaly log", () => {
+    const profile = SIM_PROFILES[0];
+    const snap = generateProfileSnapshot(profile.id, 1);
+    const html = renderToStaticMarkup(
+      <InspectorDrawer
+        open={true}
+        onClose={() => {}}
+        tab="anomalies"
+        onTabChange={() => {}}
+        manifest={profile.manifest}
+        snapshot={snap}
+        inspectedId="gpu.0"
+        historyByNode={{}}
+        anomalies={[
+          {
+            id: "1",
+            timestamp: "2026-11-26T10:21:20.000Z",
+            nodeId: "storage.nvme0",
+            message: "storage.nvme0 reached critical I/O load (2200 MB/s)",
+          },
+        ]}
+        onClearAnomalies={() => {}}
+      />
+    );
+    expect(html).toContain("2200 MB/s");
+    expect(html).not.toContain("2026-11-26T10:21:20.000Z");
   });
 });
