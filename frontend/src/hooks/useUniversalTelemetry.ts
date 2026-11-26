@@ -21,6 +21,15 @@ export interface AnomalyEvent {
   message: string;
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "name" in err &&
+    (err as { name: unknown }).name === "AbortError"
+  );
+}
+
 function readInitialSelectedFromUrlOrStorage(): string[] | null {
   if (typeof window === "undefined") return null;
   const params = new URLSearchParams(window.location.search);
@@ -69,6 +78,7 @@ export function useUniversalTelemetry() {
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const awaitingLiveSnapshotRef = useRef(false);
 
   // Keep selectedIds valid whenever manifest changes
   const reconcileSelection = useCallback((nextManifest: TopologyManifest) => {
@@ -102,44 +112,53 @@ export function useUniversalTelemetry() {
     return () => document.removeEventListener("visibilitychange", onVis);
   }, []);
 
-  const recordSnapshot = useCallback((snap: TelemetrySnapshot) => {
-    if (pausedRef.current) return;
-    setSnapshot(snap);
-    setHistoryByNode((prev) => {
-      const next: Record<string, number[]> = { ...prev };
-      for (const [id, m] of Object.entries(snap.nodes)) {
-        const val = m.utilization_pct ?? ((m.read_mb_s ?? 0) + (m.write_mb_s ?? 0));
-        const arr = [...(next[id] ?? []), val];
-        next[id] = arr.length > HISTORY_LIMIT ? arr.slice(-HISTORY_LIMIT) : arr;
-      }
-      return next;
-    });
+  const recordSnapshot = useCallback(
+    (snap: TelemetrySnapshot, options?: { force?: boolean; resetHistory?: boolean }) => {
+      const force = options?.force ?? false;
+      const resetHistory = options?.resetHistory ?? false;
+      if (!force && pausedRef.current) return;
 
-    const newAnomalies: AnomalyEvent[] = [];
-    for (const [id, m] of Object.entries(snap.nodes)) {
-      if (m.tier === "critical") {
-        newAnomalies.push({
-          id: `${snap.timestamp}-${id}`,
-          timestamp: snap.timestamp,
-          nodeId: id,
-          message: `${id} reached critical load (${m.utilization_pct ?? 0}%)`,
-        });
+      setSnapshot(snap);
+      setHistoryByNode((prev) => {
+        const next: Record<string, number[]> = resetHistory ? {} : { ...prev };
+        for (const [id, m] of Object.entries(snap.nodes)) {
+          const val = m.utilization_pct ?? ((m.read_mb_s ?? 0) + (m.write_mb_s ?? 0));
+          const arr = [...(next[id] ?? []), val];
+          next[id] = arr.length > HISTORY_LIMIT ? arr.slice(-HISTORY_LIMIT) : arr;
+        }
+        return next;
+      });
+
+      const newAnomalies: AnomalyEvent[] = [];
+      for (const [id, m] of Object.entries(snap.nodes)) {
+        if (m.tier === "critical") {
+          newAnomalies.push({
+            id: `${snap.timestamp}-${id}`,
+            timestamp: snap.timestamp,
+            nodeId: id,
+            message: `${id} reached critical load (${m.utilization_pct ?? 0}%)`,
+          });
+        }
       }
-    }
-    if (newAnomalies.length > 0) {
-      setAnomalies((prev) => [...newAnomalies.reverse(), ...prev].slice(0, ANOMALY_LIMIT));
-    }
-  }, []);
+      if (newAnomalies.length > 0) {
+        setAnomalies((prev) => [...newAnomalies.reverse(), ...prev].slice(0, ANOMALY_LIMIT));
+      }
+    },
+    [],
+  );
 
   // Live mode: fetch /api/v1/topology + open /ws/v1/telemetry, auto-fallback to SIM if unreachable
   useEffect(() => {
     if (mode !== "live") return;
     let cancelled = false;
     let ws: WebSocket | null = null;
+    const controller = new AbortController();
 
     setConnectionStatus("connecting");
+    setHistoryByNode({});
+    awaitingLiveSnapshotRef.current = true;
 
-    fetch("/api/v1/topology")
+    fetch("/api/v1/topology", { signal: controller.signal })
       .then((r) => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json() as Promise<TopologyManifest>;
@@ -148,6 +167,8 @@ export function useUniversalTelemetry() {
         if (cancelled) return;
         setManifest(topo);
         reconcileSelection(topo);
+        setHistoryByNode({});
+        awaitingLiveSnapshotRef.current = true;
         setIsOnlineDemoFallback(false);
 
         const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -165,16 +186,20 @@ export function useUniversalTelemetry() {
             if (env.type === "topology") {
               setManifest(env.payload);
               reconcileSelection(env.payload);
+              setHistoryByNode({});
+              awaitingLiveSnapshotRef.current = true;
             } else if (env.type === "snapshot") {
-              recordSnapshot(env.payload);
+              const force = awaitingLiveSnapshotRef.current;
+              awaitingLiveSnapshotRef.current = false;
+              recordSnapshot(env.payload, { force });
             }
           } catch {
             // Ignore malformed WebSocket messages
           }
         };
       })
-      .catch(() => {
-        if (cancelled) return;
+      .catch((err: unknown) => {
+        if (cancelled || isAbortError(err)) return;
         setIsOnlineDemoFallback(true);
         setMode("simulated");
         setConnectionStatus("simulated");
@@ -182,6 +207,7 @@ export function useUniversalTelemetry() {
 
     return () => {
       cancelled = true;
+      controller.abort();
       ws?.close();
     };
   }, [mode, reconcileSelection, recordSnapshot]);
@@ -194,9 +220,12 @@ export function useUniversalTelemetry() {
     reconcileSelection(profile.manifest);
     setConnectionStatus("simulated");
     let tick = 0;
-    recordSnapshot(generateProfileSnapshot(profile.id, tick));
+    recordSnapshot(generateProfileSnapshot(profile.id, tick), {
+      force: true,
+      resetHistory: true,
+    });
     const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
+      if (pausedRef.current || (typeof document !== "undefined" && document.hidden)) return;
       tick += 1;
       recordSnapshot(generateProfileSnapshot(profile.id, tick));
     }, 1000);
