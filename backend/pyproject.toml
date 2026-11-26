@@ -1,7 +1,11 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
 [project]
-name = "m1-telemetry-backend"
-version = "0.1.0"
-description = "Low-overhead Apple M1 hardware telemetry backend"
+name = "silicon-viz"
+version = "1.0.0"
+description = "Universal low-overhead cross-platform hardware telemetry visualizer"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
@@ -10,12 +14,18 @@ dependencies = [
     "psutil>=6.1.0",
 ]
 
+[project.scripts]
+silicon-viz = "app.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "httpx>=0.27.0",
 ]
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
