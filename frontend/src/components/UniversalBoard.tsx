@@ -192,6 +192,10 @@ export function UniversalBoard({
             }
 
             const hist = historyByNode[node.id] ?? [];
+            const isIoOnly =
+              node.capabilities.includes("io") &&
+              !node.capabilities.includes("utilization");
+            const histMax = Math.max(isIoOnly ? 500 : 100, ...hist, 1);
 
             return (
               <g
@@ -303,7 +307,7 @@ export function UniversalBoard({
                       points={hist
                         .map((v, i) => {
                           const px = 8 + (i / Math.max(1, hist.length - 1)) * (w - 16);
-                          const py = 48 - (Math.min(100, v) / 100) * 40;
+                          const py = 48 - (Math.max(0, v) / histMax) * 40;
                           return `${px},${py}`;
                         })
                         .join(" ")}

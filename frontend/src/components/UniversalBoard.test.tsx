@@ -78,6 +78,30 @@ describe("UniversalBoard & ComponentFilterBar", () => {
     expect(html).toContain("M1 8-Core GPU");
   });
 
+  it("scales hero sparkline dynamically for soloed I/O nodes above 100 MB/s", () => {
+    const profile = SIM_PROFILES[0];
+    const snap = generateProfileSnapshot(profile.id, 5);
+    const solo = new Set(["storage.nvme0"]);
+
+    const html = renderToStaticMarkup(
+      <UniversalBoard
+        manifest={profile.manifest}
+        snapshot={snap}
+        selectedIds={solo}
+        inspectedId="storage.nvme0"
+        historyByNode={{ "storage.nvme0": [120, 260, 480] }}
+        onInspect={() => {}}
+      />
+    );
+    const match = html.match(/points="([^"]+)"/);
+    expect(match).not.toBeNull();
+    const ys = match![1].split(" ").map((pt) => Number(pt.split(",")[1]));
+    expect(ys).toHaveLength(3);
+    expect(new Set(ys).size).toBe(3);
+    expect(ys[0]).toBeGreaterThan(ys[1]);
+    expect(ys[1]).toBeGreaterThan(ys[2]);
+  });
+
   it("renders bridged communication edges when intermediate memory node is unselected", () => {
     const profile = SIM_PROFILES[0];
     const snap = generateProfileSnapshot(profile.id, 2);
