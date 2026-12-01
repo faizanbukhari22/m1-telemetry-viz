@@ -1,22 +1,25 @@
 import React from "react";
+import { type AnomalyEvent, formatAnomalyTimestamp } from "../hooks/useUniversalTelemetry";
 import type {
-  AnomalyEvent,
-  DrawerTab,
+  HardwareNode,
   LoadTier,
-  SubsystemId,
-  TelemetryFrame,
-  TelemetryHistory,
-} from "../types/telemetry";
+  NodeMetrics,
+  TelemetrySnapshot,
+  TopologyManifest,
+} from "../types/telemetryV1";
 import { TIER_PALETTES } from "./ComponentNode";
+
+export type DrawerTab = "inspector" | "anomalies" | "processes" | "training";
 
 interface InspectorDrawerProps {
   open: boolean;
   onClose: () => void;
   tab: DrawerTab;
   onTabChange: (tab: DrawerTab) => void;
-  selectedId: SubsystemId;
-  frame: TelemetryFrame;
-  history: TelemetryHistory;
+  manifest: TopologyManifest;
+  snapshot: TelemetrySnapshot;
+  inspectedId: string;
+  historyByNode: Record<string, number[]>;
   anomalies: AnomalyEvent[];
   onClearAnomalies: () => void;
 }
@@ -89,175 +92,69 @@ const Sparkline: React.FC<SparklineProps> = ({ values, color, unit, minMax = 100
   );
 };
 
-function getSubsystemView(
-  id: SubsystemId,
-  frame: TelemetryFrame,
-  history: TelemetryHistory,
-): {
-  title: string;
-  tier: LoadTier;
-  series: number[];
-  unit: string;
-  minMax: number;
-  rows: Array<[string, string]>;
-} {
-  switch (id) {
-    case "gpu":
-      return {
-        title: "Apple 8-Core GPU (Metal)",
-        tier: frame.gpu.tier,
-        series: history.gpu,
-        unit: "%",
-        minMax: 100,
-        rows: [
-          ["Scaled Util", `${frame.gpu.utilization_pct.toFixed(1)}%`],
-          [
-            "Active Duty",
-            frame.gpu.active_utilization_pct != null
-              ? `${frame.gpu.active_utilization_pct.toFixed(1)}%`
-              : "N/A",
-          ],
-          ["Frequency", `${frame.gpu.freq_mhz} MHz`],
-          ["Power Draw", `${frame.gpu.power_watts.toFixed(2)} W`],
-          ["VRAM In-Use", `${(frame.memory.gpu_in_use_gb ?? 0).toFixed(2)} GB`],
-          ["VRAM Allocated", `${(frame.memory.gpu_alloc_gb ?? 0).toFixed(2)} GB`],
-          [
-            "GPU Temp",
-            frame.gpu.temp_c !== null ? `${frame.gpu.temp_c.toFixed(1)} °C` : "N/A (M1 SMC)",
-          ],
-        ],
-      };
-    case "p_cluster":
-      return {
-        title: "P-Cluster (4× Firestorm)",
-        tier: frame.p_cluster.tier,
-        series: history.p_cluster,
-        unit: "%",
-        minMax: 100,
-        rows: [
-          ["Scaled Util", `${frame.p_cluster.utilization_pct.toFixed(1)}%`],
-          [
-            "Active Duty",
-            frame.p_cluster.active_utilization_pct != null
-              ? `${frame.p_cluster.active_utilization_pct.toFixed(1)}%`
-              : "N/A",
-          ],
-          ["Frequency", `${frame.p_cluster.freq_mhz} MHz`],
-          ["Power (est.)", `${frame.p_cluster.power_watts.toFixed(2)} W`],
-          [
-            "CPU Die Temp",
-            frame.p_cluster.temp_c !== null
-              ? `${frame.p_cluster.temp_c.toFixed(1)} °C`
-              : "N/A",
-          ],
-        ],
-      };
-    case "e_cluster":
-      return {
-        title: "E-Cluster (4× Icestorm)",
-        tier: frame.e_cluster.tier,
-        series: history.e_cluster,
-        unit: "%",
-        minMax: 100,
-        rows: [
-          ["Scaled Util", `${frame.e_cluster.utilization_pct.toFixed(1)}%`],
-          [
-            "Active Duty",
-            frame.e_cluster.active_utilization_pct != null
-              ? `${frame.e_cluster.active_utilization_pct.toFixed(1)}%`
-              : "N/A",
-          ],
-          ["Frequency", `${frame.e_cluster.freq_mhz} MHz`],
-          ["Power (est.)", `${frame.e_cluster.power_watts.toFixed(2)} W`],
-          [
-            "CPU Die Temp",
-            frame.e_cluster.temp_c !== null
-              ? `${frame.e_cluster.temp_c.toFixed(1)} °C`
-              : "N/A",
-          ],
-        ],
-      };
-    case "ane":
-      return {
-        title: "Apple Neural Engine (16-Core)",
-        tier: frame.ane_tier,
-        series: history.ane,
-        unit: "W",
-        minMax: 6,
-        rows: [
-          ["Power Draw", `${frame.ane_power_watts.toFixed(2)} W`],
-          ["Load Tier", frame.ane_tier.toUpperCase()],
-        ],
-      };
-    case "slc":
-      return {
-        title: "SLC / Unified Memory Fabric",
-        tier: frame.memory.tier,
-        series: history.soc_power,
-        unit: "W",
-        minMax: 25,
-        rows: [
-          ["SoC Package Power", `${frame.soc_power_watts.toFixed(2)} W`],
-          [
-            "System / Wall Power",
-            frame.sys_power_watts != null ? `${frame.sys_power_watts.toFixed(2)} W` : "N/A",
-          ],
-          ["DRAM Power", `${frame.memory.power_watts.toFixed(2)} W`],
-          ["Bus Speed", "Visual Proxy (SoC W + UMA)"],
-        ],
-      };
-    case "memory":
-      return {
-        title: "Unified Memory (16 GB UMA)",
-        tier: frame.memory.tier,
-        series: history.memory,
-        unit: "%",
-        minMax: 100,
-        rows: [
-          [
-            "Used / Total",
-            `${frame.memory.used_gb.toFixed(2)} / ${frame.memory.total_gb.toFixed(0)} GB`,
-          ],
-          ["Memory Pressure", `${frame.memory.pressure_pct.toFixed(1)}%`],
-          ["Swap Used", `${frame.memory.swap_used_gb.toFixed(2)} GB`],
-          ["GPU In-Use / Alloc", `${(frame.memory.gpu_in_use_gb ?? 0).toFixed(2)} / ${(frame.memory.gpu_alloc_gb ?? 0).toFixed(2)} GB`],
-          ["DRAM Power", `${frame.memory.power_watts.toFixed(2)} W`],
-        ],
-      };
-    case "ssd_ctrl":
-    case "nand":
-      return {
-        title: id === "ssd_ctrl" ? "NVMe SSD Controller" : "NAND Flash SSD Array",
-        tier: frame.ssd.tier,
-        series: history.ssd,
-        unit: " MB/s",
-        minMax: 500,
-        rows: [
-          ["Read Throughput", `${frame.ssd.read_mb_s.toFixed(1)} MB/s`],
-          ["Write Throughput", `${frame.ssd.write_mb_s.toFixed(1)} MB/s`],
-          [
-            "Combined NVMe",
-            `${(frame.ssd.read_mb_s + frame.ssd.write_mb_s).toFixed(1)} MB/s`,
-          ],
-        ],
-      };
-    case "io_complex":
-      return {
-        title: "Thunderbolt 4 / Wi-Fi / BT",
-        tier: frame.network.tier,
-        series: history.network,
-        unit: " MB/s",
-        minMax: 50,
-        rows: [
-          ["Network RX", `${frame.network.read_mb_s.toFixed(2)} MB/s`],
-          ["Network TX", `${frame.network.write_mb_s.toFixed(2)} MB/s`],
-          [
-            "Combined Net",
-            `${(frame.network.read_mb_s + frame.network.write_mb_s).toFixed(2)} MB/s`,
-          ],
-        ],
-      };
+function buildNodeRows(node: HardwareNode, metrics: NodeMetrics | undefined): Array<[string, string]> {
+  const rows: Array<[string, string]> = [
+    ["Kind / Vendor", `${node.kind.toUpperCase()} · ${node.vendor.toUpperCase()}`],
+  ];
+
+  if (node.specs.cores != null) {
+    rows.push(["Cores", String(node.specs.cores)]);
   }
+  if (node.specs.peak_mhz != null) {
+    rows.push(["Peak Clock", `${node.specs.peak_mhz} MHz`]);
+  }
+  if (node.capabilities.includes("utilization")) {
+    rows.push([
+      "Utilization",
+      metrics?.utilization_pct != null ? `${metrics.utilization_pct.toFixed(1)}%` : "N/A",
+    ]);
+  }
+  if (node.capabilities.includes("active_utilization")) {
+    rows.push([
+      "Active Duty",
+      metrics?.active_utilization_pct != null
+        ? `${metrics.active_utilization_pct.toFixed(1)}%`
+        : "N/A",
+    ]);
+  }
+  if (node.capabilities.includes("memory")) {
+    rows.push([
+      "Memory Used / Total",
+      metrics?.used_gb != null && metrics?.total_gb != null
+        ? `${metrics.used_gb.toFixed(2)} / ${metrics.total_gb.toFixed(0)} GB`
+        : "N/A",
+    ]);
+    if (metrics?.swap_used_gb != null) {
+      rows.push(["Swap Used", `${metrics.swap_used_gb.toFixed(2)} GB`]);
+    }
+  }
+  if (node.capabilities.includes("freq")) {
+    rows.push([
+      "Frequency",
+      metrics?.freq_mhz != null ? `${metrics.freq_mhz} MHz` : "N/A",
+    ]);
+  }
+  if (node.capabilities.includes("power")) {
+    rows.push([
+      "Power Draw",
+      metrics?.power_watts != null ? `${metrics.power_watts.toFixed(2)} W` : "N/A",
+    ]);
+  }
+  if (node.capabilities.includes("temp")) {
+    rows.push([
+      "Temperature",
+      metrics?.temp_c != null ? `${metrics.temp_c.toFixed(1)} °C` : "N/A",
+    ]);
+  }
+  if (node.capabilities.includes("io")) {
+    const read = metrics?.read_mb_s ?? 0;
+    const write = metrics?.write_mb_s ?? 0;
+    rows.push(["Read / RX", `${read.toFixed(1)} MB/s`]);
+    rows.push(["Write / TX", `${write.toFixed(1)} MB/s`]);
+    rows.push(["Combined I/O", `${(read + write).toFixed(1)} MB/s`]);
+  }
+
+  return rows;
 }
 
 export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
@@ -265,18 +162,28 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
   onClose,
   tab,
   onTabChange,
-  selectedId,
-  frame,
-  history,
+  manifest,
+  snapshot,
+  inspectedId,
+  historyByNode,
   anomalies,
   onClearAnomalies,
 }) => {
   if (!open) return null;
 
-  const view = getSubsystemView(selectedId, frame, history);
-  const palette = TIER_PALETTES[view.tier];
-  const procs = frame.top_processes ?? [];
-  const train = frame.training_step;
+  const node =
+    manifest.nodes.find((n) => n.id === inspectedId) ?? manifest.nodes[0];
+  const metrics = node ? snapshot.nodes[node.id] : undefined;
+  const tier: LoadTier = metrics?.tier ?? "idle";
+  const palette = TIER_PALETTES[tier];
+  const isIoOnly =
+    node != null &&
+    node.capabilities.includes("io") &&
+    !node.capabilities.includes("utilization");
+  const series = node ? (historyByNode[node.id] ?? []) : [];
+  const rows = node ? buildNodeRows(node, metrics) : [];
+  const procs = snapshot.top_processes ?? [];
+  const train = snapshot.training_step;
 
   return (
     <aside
@@ -300,7 +207,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
               role="tab"
               aria-selected={tab === id}
               onClick={() => onTabChange(id)}
-              className={`cursor-pointer rounded-lg py-1.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-cyan-400 ${
+              className={`cursor-pointer rounded-lg py-1.5 text-xs transition-colors focus:outline-none focus:ring-2 focus:ring-cyan-400 ${
                 tab === id
                   ? "bg-cyan-500/20 font-semibold text-cyan-200"
                   : "font-medium text-slate-400 hover:text-slate-200"
@@ -308,7 +215,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             >
               {label}
               {id === "anomalies" && anomalies.length > 0 && (
-                <span className="ml-1 rounded bg-red-500/25 px-1 text-red-300">
+                <span className="ml-1 rounded bg-rose-500/25 px-1 text-rose-300">
                   {anomalies.length}
                 </span>
               )}
@@ -319,7 +226,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
           type="button"
           onClick={onClose}
           aria-label="Close inspector drawer"
-          className="cursor-pointer rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-100 focus-visible:outline-2 focus-visible:outline-cyan-400"
+          className="cursor-pointer rounded-lg px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-400"
         >
           ✕
         </button>
@@ -327,13 +234,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
 
       {/* Body */}
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        {tab === "inspector" && (
+        {tab === "inspector" && node && (
           <>
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-slate-50">{view.title}</h2>
+                <h2 className="text-sm font-semibold text-slate-50">{node.label}</h2>
                 <p className="text-xs text-slate-400">
-                  Click any 3D silicon block to inspect
+                  Click any silicon block to inspect capabilities
                 </p>
               </div>
               <span
@@ -349,14 +256,14 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             </div>
 
             <Sparkline
-              values={view.series}
+              values={series}
               color={palette.accentSoft}
-              unit={view.unit}
-              minMax={view.minMax}
+              unit={isIoOnly ? " MB/s" : "%"}
+              minMax={isIoOnly ? 500 : 100}
             />
 
             <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-[#111827]">
-              {view.rows.map(([label, value]) => (
+              {rows.map(([label, value]) => (
                 <div
                   key={label}
                   className="flex items-center justify-between px-3.5 py-2 text-xs"
@@ -381,7 +288,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 <button
                   type="button"
                   onClick={onClearAnomalies}
-                  className="cursor-pointer text-xs text-slate-400 hover:text-slate-200"
+                  className="cursor-pointer rounded px-1.5 py-0.5 text-xs text-slate-300 hover:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-400"
                 >
                   Clear
                 </button>
@@ -389,13 +296,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
             </div>
             {anomalies.length === 0 ? (
               <div className="rounded-xl border border-slate-800 bg-[#111827] p-4 text-xs text-slate-400">
-                No threshold violations detected yet. Thermal throttles, swap cliffs
-                (&ge;2 GB), and GPU saturation events appear here.
+                No critical threshold violations detected yet. Saturation and thermal
+                events appear here.
               </div>
             ) : (
               <div className="space-y-2">
                 {anomalies.map((item) => {
-                  const p = TIER_PALETTES[item.level];
+                  const p = TIER_PALETTES.critical;
                   return (
                     <div
                       key={item.id}
@@ -405,11 +312,13 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                         backgroundColor: `${p.accent}14`,
                       }}
                     >
-                      <div className="font-mono-tabular flex items-center justify-between">
-                        <span style={{ color: p.accentSoft }} className="font-bold">
-                          {p.symbol} {item.subsystem.toUpperCase()}
+                      <div className="font-mono-tabular flex items-center justify-between gap-2">
+                        <span style={{ color: p.accentSoft }} className="truncate font-bold">
+                          {p.symbol} {item.nodeId}
                         </span>
-                        <span className="text-slate-400">{item.timestamp}</span>
+                        <span className="shrink-0 text-slate-400">
+                          {formatAnomalyTimestamp(item.timestamp)}
+                        </span>
                       </div>
                       <p className="text-slate-200">{item.message}</p>
                     </div>
@@ -427,7 +336,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 Top Active Processes
               </h2>
               <p className="text-xs text-slate-400">
-                Sampled every 3s via psutil (&lt;0.3% CPU overhead)
+                Sampled via psutil (&lt;0.3% CPU overhead)
               </p>
             </div>
             {procs.length === 0 ? (
@@ -473,7 +382,7 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                 Training Step Travel-Time Hook
               </h2>
               <p className="text-xs text-slate-400">
-                POST real DataLoader → Compute → Sync timings from MLX or PyTorch MPS.
+                POST real DataLoader → Compute → Sync timings from MLX or PyTorch.
               </p>
             </div>
 
@@ -486,19 +395,19 @@ export const InspectorDrawer: React.FC<InspectorDrawerProps> = ({
                   </span>
                 </div>
                 <div className="flex justify-between px-3.5 py-2 text-xs">
-                  <span className="text-slate-400">DataLoad (Disk → UMA)</span>
+                  <span className="text-slate-400">DataLoad</span>
                   <span className="font-mono-tabular font-semibold text-slate-100">
                     {train.data_load_ms} ms
                   </span>
                 </div>
                 <div className="flex justify-between px-3.5 py-2 text-xs">
-                  <span className="text-slate-400">GPU Fwd / Bwd</span>
+                  <span className="text-slate-400">Fwd / Bwd</span>
                   <span className="font-mono-tabular font-semibold text-amber-300">
                     {train.forward_backward_ms} ms
                   </span>
                 </div>
                 <div className="flex justify-between px-3.5 py-2 text-xs">
-                  <span className="text-slate-400">Optimizer / UMA Sync</span>
+                  <span className="text-slate-400">Optimizer Sync</span>
                   <span className="font-mono-tabular font-semibold text-emerald-300">
                     {train.optimizer_sync_ms} ms
                   </span>
