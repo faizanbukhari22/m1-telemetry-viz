@@ -170,6 +170,8 @@ export function useUniversalTelemetry() {
     isStaticDemo ? "simulated" : "connecting",
   );
   const [isOnlineDemoFallback, setIsOnlineDemoFallback] = useState(isStaticDemo);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveRetryNonce, setLiveRetryNonce] = useState(0);
 
   const [initialSelection] = useState(() => {
     const saved = readInitialSelectedFromUrlOrStorage();
@@ -185,6 +187,7 @@ export function useUniversalTelemetry() {
 
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const userRequestedLiveRef = useRef(false);
   const awaitingLiveSnapshotRef = useRef(false);
   const manifestRef = useRef<TopologyManifest>(manifest);
   manifestRef.current = manifest;
@@ -337,6 +340,7 @@ export function useUniversalTelemetry() {
     };
 
     setConnectionStatus("connecting");
+    setLiveError(null);
     setHistoryByNode({});
     prevCriticalRef.current = new Set();
     prevThrottleRef.current = false;
@@ -355,11 +359,20 @@ export function useUniversalTelemetry() {
         prevCriticalRef.current = new Set();
         prevThrottleRef.current = false;
         awaitingLiveSnapshotRef.current = true;
+        setLiveError(null);
         setIsOnlineDemoFallback(false);
         connectWs();
       })
       .catch((err: unknown) => {
         if (cancelled || isAbortError(err)) return;
+        if (userRequestedLiveRef.current) {
+          setIsOnlineDemoFallback(false);
+          setConnectionStatus("disconnected");
+          setLiveError(
+            err instanceof Error ? err.message : "Backend unreachable at /api/v1/topology",
+          );
+          return;
+        }
         setIsOnlineDemoFallback(true);
         setMode("simulated");
         setConnectionStatus("simulated");
@@ -380,7 +393,7 @@ export function useUniversalTelemetry() {
         ws = null;
       }
     };
-  }, [mode, reconcileSelection, recordSnapshot]);
+  }, [mode, liveRetryNonce, reconcileSelection, recordSnapshot]);
 
   // Simulated mode tick loop
   useEffect(() => {
@@ -443,6 +456,27 @@ export function useUniversalTelemetry() {
   const togglePaused = useCallback(() => setPaused((p) => !p), []);
   const clearAnomalies = useCallback(() => setAnomalies([]), []);
 
+  const handleSetMode = useCallback((nextMode: TelemetryMode) => {
+    if (nextMode === "live") {
+      userRequestedLiveRef.current = true;
+      setLiveError(null);
+      setIsOnlineDemoFallback(false);
+      setMode("live");
+      setLiveRetryNonce((n) => n + 1);
+    } else {
+      userRequestedLiveRef.current = false;
+      setLiveError(null);
+      setMode("simulated");
+    }
+  }, []);
+
+  const retryLive = useCallback(() => {
+    userRequestedLiveRef.current = true;
+    setLiveError(null);
+    setMode("live");
+    setLiveRetryNonce((n) => n + 1);
+  }, []);
+
   return useMemo(
     () => ({
       manifest,
@@ -451,7 +485,7 @@ export function useUniversalTelemetry() {
       anomalies,
       clearAnomalies,
       mode,
-      setMode,
+      setMode: handleSetMode,
       simProfileId,
       setSimProfileId,
       selectedIds,
@@ -464,6 +498,8 @@ export function useUniversalTelemetry() {
       isPageHidden,
       connectionStatus,
       isOnlineDemoFallback,
+      liveError,
+      retryLive,
     }),
     [
       manifest,
@@ -472,6 +508,7 @@ export function useUniversalTelemetry() {
       anomalies,
       clearAnomalies,
       mode,
+      handleSetMode,
       simProfileId,
       selectedIds,
       toggleNode,
@@ -483,6 +520,8 @@ export function useUniversalTelemetry() {
       isPageHidden,
       connectionStatus,
       isOnlineDemoFallback,
+      liveError,
+      retryLive,
     ],
   );
 }

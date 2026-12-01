@@ -12,6 +12,7 @@ from app.contracts import TrainingStepMetrics
 from app.contracts_v1 import HardwareNode, NodeMetrics, TelemetrySnapshot
 from app.orchestrator import (
     DiscoveryOrchestrator,
+    detect_host_cpu_model,
     infer_edges,
     load_entry_point_probes,
 )
@@ -273,3 +274,29 @@ async def test_universal_broadcaster_survives_transient_sample_error() -> None:
             assert orch.calls >= 2
     finally:
         await hub.stop()
+
+
+def test_detect_host_cpu_model_uses_sysctl_on_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.orchestrator as orch_mod
+
+    monkeypatch.setattr(orch_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(orch_mod.platform, "processor", lambda: "arm")
+    monkeypatch.setattr(
+        orch_mod.subprocess,
+        "check_output",
+        lambda *args, **kwargs: "Apple M1\n",
+    )
+    assert detect_host_cpu_model() == "Apple M1"
+
+
+def test_detect_host_cpu_model_falls_back_when_sysctl_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.orchestrator as orch_mod
+
+    monkeypatch.setattr(orch_mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(orch_mod.platform, "processor", lambda: "arm")
+    monkeypatch.setattr(
+        orch_mod.subprocess,
+        "check_output",
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("no sysctl")),
+    )
+    assert detect_host_cpu_model() == "arm"

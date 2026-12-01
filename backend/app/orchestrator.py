@@ -5,6 +5,7 @@ import importlib.metadata
 import logging
 import platform
 import socket
+import subprocess
 from datetime import datetime, timezone
 
 from app.contracts import ProcessSummary
@@ -25,6 +26,22 @@ from app.probes.host_io import HostIoProbe
 from app.probes.nvidia_gpu import NvidiaGpuProbe
 
 logger = logging.getLogger(__name__)
+
+
+def detect_host_cpu_model() -> str:
+    """Return a human-readable CPU model string for the local host."""
+    if platform.system() == "Darwin":
+        try:
+            brand = subprocess.check_output(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                text=True,
+                timeout=1.0,
+            ).strip()
+            if brand:
+                return brand
+        except Exception:
+            pass
+    return platform.processor() or platform.machine() or "Unknown CPU"
 
 
 def infer_edges(nodes: list[HardwareNode], is_unified_memory: bool) -> list[BusEdge]:
@@ -251,7 +268,7 @@ class DiscoveryOrchestrator:
                 os=platform.system(),
                 arch=platform.machine(),
                 hostname=socket.gethostname(),
-                cpu_model=platform.processor() or platform.machine(),
+                cpu_model=detect_host_cpu_model(),
                 is_unified_memory=is_unified,
             ),
             nodes=nodes,

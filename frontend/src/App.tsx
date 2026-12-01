@@ -26,6 +26,8 @@ export default function App() {
     isPageHidden,
     connectionStatus,
     isOnlineDemoFallback,
+    liveError,
+    retryLive,
   } = useUniversalTelemetry();
 
   const [inspectedId, setInspectedId] = useState<string>(
@@ -91,6 +93,37 @@ export default function App() {
         paused || isPageHidden ? "animations-paused" : ""
       }`}
     >
+      {mode === "live" && liveError && (
+        <div
+          role="alert"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-rose-500/40 bg-rose-950/70 px-4 py-1.5 text-xs text-rose-100"
+        >
+          <span>
+            Live backend unreachable ({liveError}) · Run{" "}
+            <code className="font-mono-tabular rounded bg-slate-900/80 px-1.5 py-0.5 text-rose-200">
+              uv run silicon-viz
+            </code>{" "}
+            on port 8765 to stream live telemetry from this machine
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={retryLive}
+              className="cursor-pointer rounded border border-rose-400/50 bg-rose-500/20 px-2.5 py-0.5 font-semibold text-rose-100 hover:bg-rose-500/30 focus:outline-none focus:ring-2 focus:ring-rose-400"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("simulated")}
+              className="cursor-pointer rounded border border-slate-600 bg-slate-800/80 px-2.5 py-0.5 font-medium text-slate-200 hover:bg-slate-700 focus:outline-none focus:ring-2 focus:ring-cyan-400"
+            >
+              Switch to SIM
+            </button>
+          </div>
+        </div>
+      )}
+
       {isOnlineDemoFallback && !bannerDismissed && (
         <div
           role="status"
